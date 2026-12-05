@@ -324,6 +324,8 @@ class PassPlan:
     cool_s: float = 0.0               # dwell: laser-off wait after each spot (not after the last)
     lines: list | None = None         # crawl: [dict(x0, x1, y, s, step, steps, feed, pause, v_avg, v_target)]
 
+    tiles: list | None = None         # mixed swatches retain their individual grids and recipes
+
 
 @dataclass
 class JobPlan:
@@ -342,6 +344,7 @@ class JobPlan:
     sizing_note: str = ""
     clipped_cells: int = 0
     intended_circle: tuple | None = None
+    art_alpha: np.ndarray | None = field(default=None, repr=False)
 
     def trace_paths(self, pass_keys=None):
         if pass_keys not in self._outlines:
@@ -511,9 +514,9 @@ def blank_gap_moves(x0: float, x1: float, burn_feed: int, fast_feed: int, guard:
 def raster_commands(cells: np.ndarray, order, geom: Geometry, feed: int, row_feed: int, runup: float,
                     row_feeds=None, accel: float = ACCEL, *, bidirectional: bool = True,
                     fast_blank_gaps: bool = False, blank_guard: float = 2.0, blank_min_fast: float = 2.0,
-                    blank_feed: int | None = None) -> list:
+                    blank_feed: int | None = None, start_reversed: bool = False) -> list:
     cmds = []
-    flip = False
+    flip = start_reversed
     for r in order if order is not None else range(cells.shape[0]):
         row = cells[r]
         nz = np.flatnonzero(row)
@@ -739,6 +742,14 @@ def estimate_seconds(cmds, accel: float = ACCEL, per_command: float = 0.003) -> 
     return t + per_command * len(cmds)
 
 
+def compile_rows(p, geom, material, *, start_reversed=False):
+    return raster_commands(p.cells, p.order, geom, p.feed, material.row_feed, material.runup, p.row_feeds,
+                           bidirectional=material.scan_direction == "alternating",
+                           fast_blank_gaps=material.fast_blank_gaps, blank_guard=material.blank_guard_mm,
+                           blank_min_fast=material.blank_min_fast_mm, blank_feed=material.blank_feed,
+                           start_reversed=start_reversed)
+
+
 def compile_job(job: JobPlan, start=(0.0, 0.0)) -> JobPlan:
     """Generate the command lists for every pass (slower than plan_cells)."""
     m = job.material
@@ -747,7 +758,10 @@ def compile_job(job: JobPlan, start=(0.0, 0.0)) -> JobPlan:
     bidirectional = m.scan_direction == "alternating"
     pos = start
     for p in job.passes:
-        if p.kind == "dwell":
+        if p.kind == "swatches":
+            from . import swatch_strip
+            p.commands = swatch_strip.commands(job, p)
+        elif p.kind == "dwell":
             p.commands = dwell_commands(p.spots or [], p.feed, p.cool_s)
         elif p.kind == "crawl":
             p.commands = crawl_commands(p.lines or [], p.feed)
@@ -755,10 +769,7 @@ def compile_job(job: JobPlan, start=(0.0, 0.0)) -> JobPlan:
             p.commands = feature_commands(p.cells, job.labels, job.geom, p.feed, m.hop_feed, m.feature_runup, pos,
                                           bidirectional=bidirectional)
         else:
-            p.commands = raster_commands(p.cells, p.order, job.geom, p.feed, m.row_feed, m.runup, p.row_feeds,
-                                         bidirectional=bidirectional, fast_blank_gaps=m.fast_blank_gaps,
-                                         blank_guard=float(m.blank_guard_mm), blank_min_fast=float(m.blank_min_fast_mm),
-                                         blank_feed=int(m.blank_feed))
+            p.commands = compile_rows(p, job.geom, m)
         p.est_s = estimate_seconds(p.commands)
         for c in reversed(p.commands):
             if c.startswith("G1"):
@@ -792,6 +803,7 @@ def build_job(picture: Image.Image, mat: Material, placement: Placement, look: d
         if excluded is not None and alpha is not None:
             excluded &= alpha > 0
         job = plan_cells(gray, mat, geom, printable, name, placement.piece, excluded_stock=excluded)
+        job.art_alpha = alpha > 0 if alpha is not None else None
         job.allowed = allowed  # Registration compares the stock face, independently of each layer's artwork.
         return job
 
@@ -896,6 +908,8 @@ def build_test_grid(mat: Material, placement: Placement, powers_pct, speeds, pat
     ncol, nrow = len(powers_pct), len(speeds)
     cols = left_w + ncol * pc + (ncol - 1) * gc
     rows = label_h + gc + nrow * pc + (nrow - 1) * gc
+    if pc < 1 or rows * cols > 8_000_000:
+        raise ValueError("Grid exceeds preview capacity or patch is smaller than one cell. Adjust patch size or spacing.")
     cells = np.zeros((rows, cols), np.int16)
     feeds = np.zeros(rows, np.int32)
     ramp = None

@@ -288,6 +288,9 @@ def _fast_gap_problem(m, cmds, k, x_from, x_to, burn_f, f):
 
 
 def verify_pass(job: JobPlan, p: PassPlan, cmds=None, travel_margin: float = 30.0) -> dict:
+    if p.kind == "swatches":
+        from .swatch_strip import verify_strip
+        return verify_strip(job, p, cmds)
     if p.kind == "dwell":
         return verify_dwell(job, p, cmds, travel_margin)
     if p.kind == "crawl":

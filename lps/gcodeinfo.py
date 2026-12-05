@@ -10,6 +10,7 @@ import numpy as np
 WORD = re.compile(r"([A-Za-z])\s*([-+]?\d*\.?\d+)")
 PICTURE_BOX = re.compile(r"; Picture box \[mm\]: X([-\d.]+) Y([-\d.]+) W([-\d.]+) H([-\d.]+)")
 GRID = re.compile(r'; Burn grid: C(\d+) R(\d+) DX([\d.]+) DY([\d.]+)')
+ROWS = re.compile(r"^; Material: .*\| rows (\d*\.?\d+) mm")
 
 
 def analyse(path) -> dict:
@@ -28,6 +29,7 @@ def analyse(path) -> dict:
     segs = []          # burning moves, for telling filled rows from traced outlines
     boxes = set()
     grids = set()
+    line_mm = None     # the file's stated row spacing: each filled row burns a band this tall
     for raw in Path(path).read_text(encoding="ascii", errors="replace").splitlines():
         box_match = PICTURE_BOX.fullmatch(raw.strip())
         if box_match:
@@ -35,6 +37,9 @@ def analyse(path) -> dict:
                 boxes.add(tuple(float(v) for v in box_match.groups()))
             except ValueError:
                 pass
+        rows_match = ROWS.match(raw.strip())
+        if rows_match:
+            line_mm = float(rows_match.group(1))
         grid_match=GRID.fullmatch(raw.strip())
         if grid_match:
             grids.add(tuple(float(v) for v in grid_match.groups()))
@@ -118,11 +123,39 @@ def analyse(path) -> dict:
             else:
                 from .outlines import exterior_contours
                 traces = exterior_contours(mask, picture_bbox[0], picture_bbox[3], dx, dy)
-    return dict(lines=lines, burn_bbox=tuple(round(v, 3) for v in burn) if ok else None,
+    from .outlines import enclosing_loop
+    alignment = []
+    fill = fill_or_outline(segs)
+    if linear_xy and segs:
+        if traces is not None:
+            alignment = enclosing_loop(traces)
+        elif fill["kind"] in ("fill", "mixed"):
+            # Filled rows without a matching burn grid: each burning row is a band one row tall, so the lap goes
+            # round the bands' edges, not through the rows' centre lines (that would cut half a row off the top
+            # and bottom marks).
+            half = (line_mm or fill["row_pitch"]) / 2
+            t = math.radians(fill["angle"])
+            nx, ny = -math.sin(t) * half, math.cos(t) * half
+            bands = [[(round(ax + sx * nx, 4), round(ay + sx * ny, 4)) for ax, ay, sx in
+                      ((ax, ay, -1), (bx, by, -1), (bx, by, 1), (ax, ay, 1), (ax, ay, -1))]
+                     for ax, ay, bx, by in segs]
+            alignment = enclosing_loop(bands)
+        else:
+            # A closed vector chain has its own outline, including concavities.
+            chains = []
+            for ax, ay, bx, by in segs:
+                if not chains or chains[-1][-1] != (ax, ay):
+                    chains.append([(ax, ay)])
+                chains[-1].append((bx, by))
+            if len(chains) == 1 and chains[0][-1] != chains[0][0]:
+                chains = [[p] for p in chains[0]]
+            alignment = enclosing_loop(chains)
+    return dict(alignment_paths=alignment, lines=lines, burn_bbox=tuple(round(v, 3) for v in burn) if ok else None,
                 picture_bbox=picture_bbox,
                 trace_paths=traces, linear_xy=linear_xy,
                 travel_bbox=tuple(round(v, 3) for v in travel) if travel[0] != float("inf") else None,
-                max_s=smax, feeds=sorted(feeds), warnings=sorted(set(warnings)), **fill_or_outline(segs))
+                max_s=smax, feeds=sorted(feeds), warnings=sorted(set(warnings)),
+                **{k: v for k, v in fill.items() if k != "angle"})
 
 
 def frame_bbox(info):
@@ -134,7 +167,7 @@ def fill_or_outline(segs) -> dict:
     """Does the file fill shapes in (many close, parallel rows, like a picture import or this app's jobs) or only
     trace their edges (Vectorize / Centerline)? kind = 'fill', 'outline' or 'mixed'; row_pitch in mm."""
     if not segs:
-        return dict(kind=None, row_pitch=None, fill_share=0.0)
+        return dict(kind=None, row_pitch=None, fill_share=0.0, angle=0)
     a = np.asarray(segs, float)
     dx, dy = a[:, 2] - a[:, 0], a[:, 3] - a[:, 1]
     length = np.hypot(dx, dy)
@@ -149,8 +182,9 @@ def fill_or_outline(segs) -> dict:
     share = float(length[near].sum() / max(1e-9, length.sum()))
     if len(offsets) < 10 or pitch is None or pitch > 1.0 or share < 0.5:
         # a few long edges (a stripe's outline) aren't rows, nor are a traced photo's many edges in all directions
-        return dict(kind="outline", row_pitch=None, fill_share=0.0)
-    return dict(kind="fill" if share >= 0.85 else "mixed", row_pitch=round(pitch, 3), fill_share=round(share, 3))
+        return dict(kind="outline", row_pitch=None, fill_share=0.0, angle=k)
+    return dict(kind="fill" if share >= 0.85 else "mixed", row_pitch=round(pitch, 3), fill_share=round(share, 3),
+                angle=k)
 
 
 def describe_fill(info) -> tuple:

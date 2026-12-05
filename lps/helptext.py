@@ -11,6 +11,11 @@ START = """# Five steps
 4. Check - adjust the picture while watching the preview. The app replays every command before anything can run.
 5. Laser - connect, set the start point, run the perimeter check with the 1% dot, then Start. The 'Ready to start?' list above the Start button ticks off each of these and says what's still missing.
 
+# Change settings during a raster print
+Choose Pause after row and edit, or choose Edit remaining rows after pressing Pause. Studio asks before finishing buffered rows at the current settings. At a confirmed beam-off stop the Resume window shows the next scan row and its Y position.
+Set engraving power or speed, row-return speed, or the faster blank-gap controls. Reconnect and confirm the saved position if prompted. Resume shows the old and new settings and the remaining travel limits for your approval. Job history records the change. Ordinary Resume during a feed hold uses the current settings.
+This editor works with an editable single-pass raster using one engraving power and speed. After a USB dropout, reconcile the position first; a last-sent command alone cannot establish a clean row boundary.
+
 # The preview buttons
 - Looks like: roughly how the finished piece will look on the material.
 - What burns: each pass in its own colour.
@@ -27,10 +32,11 @@ Step 2's 'Wide-range lid ladder (2 in circle)...' packs solid patches for every 
 Stopped part way? 'Continue a stopped lid ladder...' reads the stopped job, leaves out every speed that finished and the rows already burned, and keeps every patch on its first spot so the first map still applies. Pick the order: fastest first, slowest first, or hottest first (one patch per pass, the slowest speed at 100 % first, then down), and keep 'Pause after each pass' on so the lid can cool between patches. Keep the same job zero: don't move the lid or reset the controller.
 
 # Good habits
+- In Material, Make or edit a material test grid opens both layouts. A notched strip places every power, speed and row spacing in one horizontal line. Its height is the centre above the piece bottom. Size adjusts the stock, zero and placement. Check lists each swatch and its centre. Select a row to locate it. The number is a preview guide only. These solid test shapes may give identical marks under different dot styles. Save and reopen using Open saved Studio job.
 - New material? Burn a test grid first (step 2) and save the best patch as your own preset.
 - Add your test and result photos to the setting ('Add my photo...' in step 2), so next time you can see what each setting did.
 - Always run the perimeter check before burning.
-- Take a photo after each pass; the app pauses for it and files the photos in order."""
+- Enable the photo pause before Start if you want to inspect the piece between passes. Record the cleaning stage when attaching a result photo."""
 
 DARKNESS = """# What makes a mark darker
 Darkness comes from how much laser energy each spot gets:
@@ -108,7 +114,8 @@ Tick 'Move / resize no-burn zones on the preview'. Drag inside a window to move 
 
 # Choose the check that answers your question
 - Total travel perimeter (off): check head clearance around the full travel rectangle, including laser-off run-ups. It can cross a no-burn zone with the beam off.
-- Image perimeter (1%): one lap to align the image. On round stock, Auto uses a circular printed outer border when detected. A layer without an outer ring uses its placed image circle. For a padded pair, enter the same blank border per side in both windows (a 51 mm image with a 1 mm border gives a 49 mm circle). The diameter and center appear before motion. This setting only changes the alignment guide.
+- Total travel perimeter (1%): lights the same travel rectangle with the positioning beam. The approach and return are beam off.
+- Image perimeter (1%): one lap to align the image. Auto follows the outer printed shape. Separate swatches share one enclosing lap. On round stock a detected outer ring can guide both registered layers. For a padded pair, enter the same blank border per side in both windows (a 51 mm image with a 1 mm border gives a 49 mm circle). For a circle, the diameter and center appear before motion. On an opaque dithered image, separate dots can give one enclosing outline across empty gaps. This setting only changes the alignment guide.
 - Check and Laser show how far the outermost mark is inside or outside the guide, plus any artwork clipped by the stock or no-burn zones. Moving the guide changes alignment feedback only. The closest distance is measured to the programmed stroke, before accounting for the physical laser spot.
 - Sticker outline (1%): follow the outside of the powered artwork shown in the selected passes. Closed holes are skipped and the beam is off between separate exterior shapes.
 - Stock perimeter (off): follow the outside edge of the piece entered in Size & placement.
@@ -135,7 +142,7 @@ The local Recovery record keeps the picture, material settings, size, masks, pla
 
 # Interrupted while moving
 A replug may reset the controller. The saved last-sent endpoint is only a candidate; it is not an encoder measurement. If the controller kept its frame and was not reset, Restore saved setup can use its current idle report after your confirmation. If the frame changed mid-move, the app retains the evidence instead of automatically assigning the last-sent endpoint.
-For an engraving, Resume after dropout shows the last reported position, confirmed idle point, and sent/accepted indices. Check the candidate position before declaring or resuming it. Reconnects do not automatically jog or start a job. Never Home this machine: it has no homing switches.
+For an engraving, open History and interrupted jobs and choose Review recovery. The dialog shows the last reported position, confirmed idle point, and sent/accepted indices. Check the candidate position before declaring or resuming it. Reconnects do not automatically jog or start a job. If the machine was homed or its coordinate reference changed, verify the piece alignment before resuming.
 
 # Where the record lives
 %LOCALAPPDATA%\\Laser Photo Studio\\Recovery\\COM4.json (local disk, not OneDrive). Earlier references are preserved in the history subfolder. Demo mode uses a separate demo-COM4.json. Engraving state.json also carries the position record.
@@ -149,16 +156,16 @@ BACKGROUNDS = """# Why a rectangle burns
 A picture is always a rectangle. Every pixel in it is either 'burn' or 'don't burn', including the background around your logo, sticker or stripes. If the background counts as 'burn', the whole rectangle burns.
 - With Negative OFF (wood, leather, card) dark pixels burn: the background must be WHITE.
 - With Negative ON (anodized, slate, black acrylic) light pixels burn: the background must be BLACK.
-- Transparent backgrounds (PNG stickers) are turned into white. That's right with Negative off, but with Negative on the white burns, so the rectangle burns.
+- Fully transparent pixels in newly opened PNGs stay unpowered with Negative on or off. Older saved jobs can retain the original white background to reproduce their saved commands. Open the source PNG as a new picture to use transparency on a new job.
 
 # How to spot it before burning
-- 'What burns' (preview): anything coloured gets the laser. If the whole art box is coloured, the background is burning.
+- In What burns, the legend identifies powered pass colours. The pale no-burn zone colour marks excluded cells. White means no planned mark.
 - The app warns you when the picture burns right to the edge of its box all the way round.
 
 # How to fix it
 1. Use a picture with a plain background: white when Negative is off, black when it's on. A photo-editor or 'remove background' tool, then fill the background with that colour.
 2. Or flip Negative, if the art itself is drawn the other way round.
-3. Check 'What burns' again: only the shapes should be coloured.
+3. Check 'What burns' again: only the intended shapes should carry a powered pass colour.
 
 # Fills and outlines
 A filled shape (a solid stripe) needs the laser to scan rows across it, which Studio's raster styles do. A vector outline or centerline follows an edge or a middle line, leaving the fill blank. That's what happened on the Hot Wheels car.
@@ -175,12 +182,15 @@ SAFETY = """- Stay with the machine the whole time. Wood, cardboard and leather 
 - Never use Home on this machine; it has no homing switches."""
 
 FILES = """# Where jobs go
-Documents\\Laser Photo Studio\\Jobs\\<date>_<name>\\ (on this PC that's inside OneDrive\\Documents).
-- '01 Layer 1.nc', '02 ...': one file per pass, in order.
+Use Laser → Open job folder to see the exact path. By default Studio saves jobs locally under %LOCALAPPDATA%\\Laser Photo Studio\\Jobs.
+- The passes folder contains one numbered .nc file per pass.
 - '<name> - all passes.nc': everything in one G-code file, without photo pauses.
 - '1 LOOKS LIKE': the expected result. '2 LASER INPUT': black = laser fires.
 - '3 TOOLPATH': simulated powered marks, not head movement. '4 burn map': a colour per pass.
 - README.txt explains the folder; photos\\ collects photos after each pass.
+
+# Print dates and settings
+Open History and interrupted jobs from Picture or Laser and select the job. Use Interrupted jobs only to find a recovery record, then Review recovery to check its saved stop point. Started records the first reported print movement. If a short pass finishes between reports, Studio labels the pass-sent time. Finished records the final pass reaching Idle, before parking. Times include the local date, milliseconds and UTC offset. A resume keeps the recorded start. An older record may have only individual pass times. A prepared job has no recorded print. The saved recipe describes the programmed settings. For jobs with variable power or feed, consult the individual pass files.
 
 # Pictures for .nc files in File Explorer
 Windows typically shows a generic icon for G-code. install.ps1 adds a read-only thumbnail preview for compatible .nc files; press F5 or reopen the folder after installing. uninstall.ps1 removes it.
@@ -200,7 +210,7 @@ def styles_text() -> str:
 
 
 LEARNING = """# Samples are evidence for a stated setup
-Open a photo under About this setting, then Test record. User photos have editable Evidence, Surface and Settings tabs. Blank fields mean unknown, not a default borrowed from the selected preset. Old photos remain available without inventing missing metadata.
+Open a photo under About this setting, then Test record. User photos have Evidence, Surface, Measurements and Settings tabs. Enter measured sizes and their source under Measurements. Samples & Jobs shows the dimensions recorded in a saved plan. A reference photo alone supplies no print scale. Blank fields mean unknown, not a default borrowed from the selected preset. Old photos remain available without inventing missing metadata.
 Keep source/job/photo, actual substrate and preparation, focus, power, commanded feed, motion evidence, row pitch, M3/M4, passes/dwell and cleanup/result together. A photographed result, an operator report, a prepared experiment and a repeated physical test are different evidence states. None automatically promotes a material preset.
 
 # Recent reflective-lid learning
@@ -280,6 +290,23 @@ A diode burn marks the surface. It doesn't cut a routed groove or carve relief, 
 finish separately from depth."""
 
 
+CANVAS = """# Repeat a canvas print
+In Picture, open Samples & Jobs, select Canvas and choose a Saved job. Studio restores the artwork, material,
+actual print style, row spacing, piece and job zero. Material shows the active settings. A private preset can
+reuse the print recipe and picture adjustments on other artwork. Open the saved job to repeat the full setup.
+
+# Choose a canvas size
+In Size, choose the template if it matches your piece or enter measured dimensions. The 7 15/16 x 9 15/16 in
+template uses lower-left zero and zero added margins. A saved job can keep its own margins and placement.
+Compare usable face, artwork size and powered footprint in Check.
+
+# Cooling row sweeps
+Three cooling row sweeps in a dot style spread one engraving pass over every third row in turn. Each row
+retains its original settings. Pine layers use separate passes and may intentionally leave rows blank.
+Stop after this row can stop within a sweep. For a material test, set each patch recipe in Material and
+check the planned marks before starting. Record the coating and photograph the actual result."""
+
+
 def topics(mat) -> list:
     return [("Start here", START),
             ("Too light or too dark?", DARKNESS),
@@ -290,6 +317,7 @@ def topics(mat) -> list:
             ("Start point & perimeter check", PERIMETER),
             ("Round tins & jig centring", ROUND_TINS),
             ("Wood grain & finishing", WOOD_SURFACE),
+            ("Canvas setup & cooling sweeps", CANVAS),
             ("Machine changes & revalidation", MACHINE_CHANGE),
             ("Backgrounds & stickers", BACKGROUNDS),
             ("USB dropouts", DROPOUT),

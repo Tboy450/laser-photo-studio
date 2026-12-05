@@ -248,7 +248,7 @@ class PreviewPanel(ttk.Frame):
             else:
                 im = resize_art(im, (wpx, hpx))
             self._photo = ImageTk.PhotoImage(im)
-            c.create_image(tx(g.x0), ty(g.yt), image=self._photo, anchor="nw")
+            art_item = c.create_image(tx(g.x0), ty(g.yt), image=self._photo, anchor="nw")
             if self.size_guide.get():
                 c.create_rectangle(tx(g.x0), ty(g.yt), tx(g.x1), ty(g.y0), outline=COLORS["usable"], width=1,
                                    dash=(3,4),tags="size-box")
@@ -298,6 +298,20 @@ class PreviewPanel(ttk.Frame):
         self.grid_mm = grid_step(s) if self.grid_on.get() else None
         if self.grid_mm:
             self._draw_grid(tx, ty, px0, py0, px1, py1)
+        if job and job.passes and job.passes[0].kind == "swatches":
+            # Keep grid lines from obscuring small patches when the whole piece is shown.
+            if self.grid_mm:
+                c.tag_lower("grid", art_item)
+            selection = app.swatch_table.selection()
+            if selection:
+                idx = app.swatch_table.index(selection[0])
+                if idx < len(job.passes[0].tiles):
+                    tile = job.passes[0].tiles[idx].geom
+                    x, y = tx((tile.x0 + tile.x1) / 2), ty(tile.yt)
+                    above = y >= 28
+                    c.create_text(x, y - 3 if above else ty(tile.y0) + 3,
+                                  text=f"#{idx+1}", anchor="s" if above else "n",
+                                  fill=COLORS["accent"], tags="swatch-id")
         if app.gfile and app.gfile.get("burn_bbox"):
             b = gcodeinfo.frame_bbox(app.gfile)
             c.create_rectangle(tx(b[0]), ty(b[3]), tx(b[2]), ty(b[1]), outline=COLORS["usable"],dash=(3,4))

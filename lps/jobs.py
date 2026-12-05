@@ -99,9 +99,11 @@ def origin_text(piece: dict) -> str:
 def header(job: JobPlan, title: str) -> list:
     m, g = job.material, job.geom
     style = STYLES.get(m.style, {}).get("name", m.style)
+    pitch_note = (job.passes[0].explain if job.passes and job.passes[0].kind == "swatches"
+                  else f"rows {m.pitch} mm")
     return [f"; Laser Photo Studio {__version__} - {job.name}",
             f"; {title}",
-            f"; Material: {m.name} [{BADGES.get(m.badge, m.badge)}] | {style} | rows {m.pitch} mm | Look: {m.look}",
+            f"; Material: {m.name} [{BADGES.get(m.badge, m.badge)}] | {style} | {pitch_note} | Look: {m.look}",
             f"; Start point (origin): work X0 Y0 = {origin_text(job.piece)}. Art X{g.x0:.2f}..{g.x1:.2f} "
             f"Y{g.y0:.2f}..{g.yt:.2f} mm. Check the perimeter before burning.",
             f"; Picture box [mm]: X{g.x0:.3f} Y{g.y0:.3f} W{g.art_w:.3f} H{g.art_h:.3f}",
@@ -163,6 +165,11 @@ def readme_text(job: JobPlan, negative: bool) -> str:
            if negative else
            "Negative was OFF: the DARK parts of the picture are burned (normal for wood and dark-marking materials, "
            "and for black-on-white artwork that should be marked as drawn).")
+    resolution = f"pixel resolution {m.pitch} mm"
+    if job.passes and job.passes[0].kind == "swatches":
+        neg = ("Open job.json in Studio. Check lists every swatch in print order. "
+               "The material preset's single power, speed and spacing are inactive. " + job.passes[0].explain)
+        resolution = f"display cells {g.x_pitch:g} x {g.y_pitch:g} mm. Each swatch uses its own row spacing"
     first = pass_filename(1, job.passes[0]) if job.passes else "01 ....nc"
     return f"""Laser Photo Studio {__version__} job: {job.name}
 Material: {m.name} [{BADGES.get(m.badge, m.badge)}]   Style: {style}
@@ -179,7 +186,7 @@ passes\\{first} ...    One file per pass, in order. Run from Laser Photo Studio 
 {lasergrbl_name(job)}
                          All passes in one .nc file, without photo pauses.
 1 LOOKS LIKE ....png     Roughly how the finished piece should look. NOT a laser input.
-2 LASER INPUT ....png    Black = where the laser fires, white = untouched; pixel resolution {m.pitch} mm.
+2 LASER INPUT ....png    Black = where the laser fires, white = untouched; {resolution}.
 3 TOOLPATH ....png       Planned powered marks on dark, not live head movement or laser-off travel.
 4 burn map ....png       Each pass in its own colour.
 

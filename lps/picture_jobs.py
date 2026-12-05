@@ -95,14 +95,7 @@ def read(folder):
                             look=look, name=doc['name'], legacy_round_margins=True)
     planner.compile_job(job)
     report = verify.verify_job(job)
-    if not report['ok'] or len(job.passes) != len(doc['passes']):
-        raise ValueError('Saved picture/settings do not reconstruct a verified job.')
-    for saved, rebuilt in zip(doc['passes'], job.passes):
-        path = contained(folder, saved['file'])
-        if jobs.sha256(path) != saved['sha256']:
-            raise ValueError('A saved pass changed after verification: ' + saved['file'])
-        if jobs.read_body(path) != rebuilt.commands:
-            raise ValueError('The source/settings do not reproduce the saved commands. This may be a baked image or unsupported job; open the original picture to edit.')
+    check_saved_passes(doc, folder, job, report)
     # Neither job metadata nor imported template controls machine connection settings.
     defaults = sorted({f.name for f in fields(presets.Material)} - set(doc['material']))
     provenance = dict(folder=str(folder.resolve()), source=doc.get('source_provenance') or
@@ -116,3 +109,14 @@ def read(folder):
     if "jig_reference" in doc:
         provenance["jig_reference"] = doc["jig_reference"]
     return raw, picture, job, report, look, placement, provenance
+
+
+def check_saved_passes(doc, folder, job, report):
+    if not report['ok'] or len(job.passes) != len(doc['passes']):
+        raise ValueError('Saved picture/settings do not reconstruct a verified job.')
+    for saved, rebuilt in zip(doc['passes'], job.passes):
+        path = contained(folder, saved['file'])
+        if jobs.sha256(path) != saved['sha256']:
+            raise ValueError('A saved pass changed after verification: ' + saved['file'])
+        if jobs.read_body(path) != rebuilt.commands:
+            raise ValueError('The source/settings do not reproduce the saved commands. This may be a baked image or unsupported job; open the original picture to edit.')

@@ -1,4 +1,4 @@
-"""Exact cell-edge contours of the cells that will actually engrave. No hull, padding or bounding box."""
+"""Printed cell contours and single-lap alignment guides in work coordinates."""
 from __future__ import annotations
 
 import math
@@ -82,12 +82,66 @@ def intended_circle(mask, geom):
     return find_outer_circle(paths, geom)
 
 
+def enclosing_loop(paths):
+    """One exterior keeps its concavities; separate islands share the shortest enclosing lap."""
+    if len(paths) <= 1:
+        return paths
+    points = sorted({tuple(point) for path in paths for point in path})
+
+    def half(ordered):
+        chain = []
+        for x, y in ordered:
+            while len(chain) >= 2:
+                (ax, ay), (bx, by) = chain[-2:]
+                if (bx-ax)*(y-ay) > (by-ay)*(x-ax):
+                    break
+                chain.pop()
+            chain.append((x, y))
+        return chain
+
+    loop = half(points)[:-1] + half(reversed(points))[:-1]
+    return [loop + loop[:1]] if len(loop) >= 3 else []
+
+
+def printed_image_guide(job, partner=None):
+    """Cache the alignment lap on this verified plan, independently of the sticker paths."""
+    g = job.geom
+    partner_key = partner.outline_key() if partner is not None else None
+    key = ("alignment", partner_key)
+    if key in job._outlines:
+        return job._outlines[key]
+    paths = job.trace_paths()
+    if partner is not None:
+        marks = np.zeros((g.rows, g.cols), dtype=bool)
+        for layer in (job, partner):
+            for p in layer.passes:
+                marks |= p.cells > 0
+        paths = exterior_contours(marks, g.x0, g.yt, g.x_pitch, g.y_pitch)
+    loop = enclosing_loop(paths)
+    # A dither can split one transparent cutout into thousands of separate dots.
+    # Retain its curved transparent edge inside the enclosing lap. Use the cutout
+    # only if it still yields one exterior containing every actual powered cell.
+    support = job.art_alpha
+    if partner is None and len(paths) > 1 and support is not None and not support.all():
+        mask = np.logical_or.reduce([p.cells > 0 for p in job.passes])
+        polygon = Image.new("1", (g.cols, g.rows))
+        pixels = [((x-g.x0)/g.x_pitch-.5, (g.yt-y)/g.y_pitch-.5) for x,y in loop[0]]
+        ImageDraw.Draw(polygon).polygon(pixels, fill=1)
+        clipped = (np.asarray(polygon) & support) | mask
+        shapes = exterior_contours(clipped, g.x0, g.yt, g.x_pitch, g.y_pitch)
+        if len(shapes) == 1:
+            loop = shapes
+    result = (loop, "One alignment lap around the printed artwork." if loop else "No powered artwork to frame.")
+    job._outlines[key] = result
+    return result
+
+
 def circular_image_guide(job, border="", partner=None):
     """One positioning circle in work coordinates, independent of engraving commands."""
     g = job.geom
     cx, cy = (g.x0 + g.x1) / 2, (g.y0 + g.yt) / 2
     diameter = min(g.art_w, g.art_h)
-    source = "placed image (no outer ring detected)"
+    source = "placed image"
     if border.strip():
         try:
             inset = float(border)
@@ -107,6 +161,8 @@ def circular_image_guide(job, border="", partner=None):
                 cx, cy, diameter = circle
                 source = label
                 break
+        else:
+            return printed_image_guide(job, partner)
     px0, py0, px1, py1 = g.piece_rect
     radius = diameter / 2
     usable = (px1 - px0) / 2 - job.piece["margins"][0]
@@ -121,7 +177,7 @@ def circular_image_guide(job, border="", partner=None):
     return [path + path[:1]], f"One circle, {diameter:.2f} mm diameter, center X {cx:.2f} Y {cy:.2f} mm. Based on {source}."
 
 
-def image_edge_feedback(job, paths):
+def image_edge_feedback(job, paths, *, circle_guide=True):
     """Compare planned marks to the alignment guide; distinguish clipping before output."""
     messages = []
     warn = bool(job.clipped_cells)
@@ -130,7 +186,7 @@ def image_edge_feedback(job, paths):
     if not paths or job.gray is None or job.piece.get("outline"):
         return " ".join(messages), warn
     g = job.geom
-    if job.piece.get("shape") != "circle":
+    if job.piece.get("shape") != "circle" or not circle_guide:
         box = job.burn_bbox()
         if box:
             gaps = (box[0] - g.x0, g.x1 - box[2], box[1] - g.y0, g.yt - box[3])

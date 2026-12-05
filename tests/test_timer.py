@@ -1,10 +1,15 @@
 """Print timer: per-pass ms timings (timing.json), a timestamped status trace, and the live on-screen clock."""
 import csv
+import datetime as dt
+from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 
 from lps import jobs
 from lps.app_laser import clock, timer_text
 from lps.fakegrbl import FakeWire
+from lps.runner import Runner
+from lps.run_history import print_dates
 from tests.test_dwell import lid_job
 from tests.test_runner import RunnerBase
 
@@ -62,6 +67,39 @@ class TimerRuns(RunnerBase):
         self.assertIn("[timing] raster:", log)
         st = jobs.read_json(folder / "state.json")
         self.assertTrue(st["timer"]["job_end"] >= st["timer"]["job_t0"])
+
+    def test_calendar_dates_survive_stop_resume_and_repeat(self):
+        _, folder = self.make()
+        first = dt.datetime(2026, 11, 28, 23, 59, 58, 123000).timestamp()
+        last = first + 5
+        def run_segment(continuation, phase, epoch, motion):
+            spec = jobs.read_json(folder / "run.json")
+            spec["continuation"] = continuation
+            jobs.write_json(folder / "run.json", spec)
+            runner = Runner(folder)
+            runner.start_timer()
+            index = len(runner.job["passes"]) - 1 if continuation else 0
+            with patch("lps.runner.time.time", return_value=epoch), patch(
+                    "lps.runner.time.monotonic", return_value=runner.t0_mono):
+                runner.pass_started(index, runner.job["passes"][index])
+                if motion:
+                    runner.record_status(SimpleNamespace(at=runner.t0_mono, state="Run", sub=None,
+                                                         wpos=None, feed=0, spindle=0, ov=None))
+                runner.pass_ended(phase, runner.t0_mono)
+                runner.stop_timer()
+            return jobs.read_json(folder / "timing.json")["prints"]
+        stopped, = run_segment(False, "stopped", first, True)
+        self.assertIsNone(stopped["finished"])
+        self.assertEqual(stopped["started"], dt.datetime.fromtimestamp(first).astimezone().isoformat(timespec="milliseconds"))
+        finished, = run_segment(True, "complete", last, True)
+        self.assertEqual(finished["started"], stopped["started"])
+        self.assertEqual(dt.datetime.fromisoformat(finished["finished"]).timestamp(), last)
+        self.assertIn("2026-11-29 00:00:03.123", print_dates(finished))
+        old, fresh = run_segment(False, "complete", last + 60, False)
+        self.assertEqual(old, finished)
+        self.assertEqual(fresh["basis"], "pass sent")
+        self.assertNotEqual(fresh["started"], old["started"])
+        self.assertIsNone(fresh["finished"])  # only the first pass of this repeat completed
 
     def test_real_time_matches_plan_at_real_speed(self):
         job = lid_job([dict(x=0.0, y=-10.0, seconds=1.5, power=80)], raster=False)

@@ -751,6 +751,20 @@ class PlaceMixin:
         ttk.Button(k, text="Check job", command=self.check_job).pack(anchor="w")
         self.check_text = wrap_label(k, "Open a picture first.")
         self.check_text.pack(anchor="w", pady=(6, 0))
+        self.swatch_box = ttk.LabelFrame(k, text="Swatches in print order. Select to locate.")
+        self.swatch_table = ttk.Treeview(self.swatch_box, columns=("patch", "power", "feed", "pitch", "xy"),
+                                         show="headings", height=5, selectmode="browse")
+        self.swatch_detail = ttk.Label(self.swatch_box, compound="left", padding=4)
+        self.swatch_detail.pack(side="bottom", anchor="w")
+        self.swatch_table.bind("<<TreeviewSelect>>", self.show_swatch_detail)
+        for key, label, width in (("patch", "#", 34), ("power", "Power %", 65), ("feed", "mm/min", 70),
+                                  ("pitch", "Rows mm", 65), ("xy", "Centre X, Y mm", 110)):
+            self.swatch_table.heading(key, text=label)
+            self.swatch_table.column(key, width=width, minwidth=32, anchor="center")
+        scroll = ttk.Scrollbar(self.swatch_box, orient="vertical", command=self.swatch_table.yview)
+        self.swatch_table.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.swatch_table.pack(side="left", fill="both", expand=True)
         pair = ttk.Frame(k)
         pair.pack(fill="x", pady=(6, 0))
         self.btn_pair = ttk.Button(pair, text="Compare another pass…", command=self.choose_pair)
@@ -1014,6 +1028,10 @@ class PlaceMixin:
         lines = [f"Fit: {fit_names.get(fit, fit)}. "
                  f"Zero: {jobs.origin_text(job.piece)}.",
                  f"Piece: {size(job.piece['w'], job.piece['h'])}."]
+        if job.passes and job.passes[0].kind == "swatches":
+            direction = "Left to right" if job.material.scan_direction == "forward" else "Alternating"
+            lines.append(f"{direction}, {job.material.interlace} row group(s). {job.passes[0].title} · {presets.STYLES[job.material.style]['name']}. "
+                         + job.passes[0].explain)
         if job.gray is not None:
             lines.insert(1, PlaceMixin.picture_recipe(job))
             usable = g.usable_rect
@@ -1127,9 +1145,45 @@ class PlaceMixin:
                 return f"Cannot verify the saved paired pass: {exc}"
         return "\n".join(picture_jobs.registration_conflicts(self.job, partner))
 
+    def show_swatch_detail(self, event=None):
+        from PIL import Image, ImageTk
+        self.preview.refresh()
+        selected = self.swatch_table.selection()
+        if not selected or not self.job or self.job.passes[0].kind != "swatches":
+            self.swatch_detail.configure(image="", text="Select a row for an enlarged view.")
+            return
+        index = self.swatch_table.index(selected[0])
+        tiles = self.job.passes[0].tiles
+        if index >= len(tiles):
+            return
+        tile = tiles[index]
+        g = tile.geom
+        image = simulate.burn_map(tile).resize(
+            (80, max(1, round(80 * g.art_h / g.art_w))), Image.Resampling.NEAREST)
+        self._swatch_photo = ImageTk.PhotoImage(image, master=self.swatch_detail)
+        count = int((tile.passes[0].cells > 0).any(axis=1).sum())
+        self.swatch_detail.configure(image=self._swatch_photo,
+            text=f"  #{index+1} enlarged · {count} powered rows\n"
+                 "  Dark cells mark the surface.\n  Numbers are guides only.")
+
     def update_check_panel(self):
         self.after_build_place()
         job, rep = self.job, self.report
+        if job and job.passes and job.passes[0].kind == "swatches":
+            self.swatch_box.pack(fill="x", before=self.check_text, pady=5)
+            selected = self.swatch_table.selection()
+            pos = self.swatch_table.index(selected[0]) if selected else 0
+            self.swatch_table.delete(*self.swatch_table.get_children())
+            for index, tile in enumerate(job.passes[0].tiles, 1):
+                g, m = tile.geom, tile.material
+                xy = f"{(g.x0+g.x1)/2:.3f}, {(g.y0+g.yt)/2:.3f}"
+                self.swatch_table.insert("", "end", values=(index, f"{m.power / 10:g}", m.feed, f"{m.pitch:g}", xy))
+            items = self.swatch_table.get_children()
+            item = items[min(pos, len(items) - 1)]
+            self.swatch_table.selection_set(item)
+            self.swatch_table.see(item)
+        else:
+            self.swatch_box.pack_forget()
         ok = bool(rep and rep["ok"] and self.compiled_gen == self.gen)
         self.btn_pair.state(["!disabled"] if ok and self.picture is not None and not self.grid_spec and not self.gfile
                             else ["disabled"])
@@ -1194,7 +1248,7 @@ class PlaceMixin:
         mat, placement, look = self.build_params()
         extra = dict(look=look, placement=dict(fit=placement.fit, art_w=placement.art_w, dx=self.dx, dy=self.dy),
                      picture_file=str(self.picture_path) if self.picture_path else None, grid=self.grid_spec,
-                     source_provenance=self.source_provenance or dict(
+                     source_provenance=({"generated": "Studio test grid"} if self.grid_spec else self.source_provenance) or dict(
                          original_picture=str(self.picture_path) if self.picture_path else None,
                          original_sha256=jobs.sha256(self.picture_path) if self.picture_path else None,
                          rotate=self.rotate, mirror=self.mirror),

@@ -8,6 +8,7 @@ from tkinter import messagebox, ttk
 
 from . import imaging, jobs
 from .dialogs import FormDialog
+from .sample_library import saved_recipe
 from .preview import fmt_dur
 from .ui_common import paint
 
@@ -20,7 +21,25 @@ FIELDS = (
     ("after_photo", "After-cleaning photo", "picture_path"),
     ("notes", "Notes", "str"),
 )
-FINISHED = {"complete", "stopped", "fault", "dropout", "estop", "error"}
+INTERRUPTED = {"stopped", "fault", "dropout", "estop"}
+FINISHED = INTERRUPTED | {"complete", "error"}
+
+
+def interrupted(state):
+    resume = state.get("resume")
+    return state.get("phase") in INTERRUPTED and isinstance(resume, dict) and bool(resume)
+
+
+def print_dates(record):
+    if not record:
+        return ""
+    start = (record.get("started") or "No start recorded").replace("T", " ", 1)
+    finish = (record.get("finished") or "No finish recorded").replace("T", " ", 1)
+    label = "Resumed" if record.get("partial") else "Started"
+    if record.get("basis") == "pass sent":
+        start += " (pass sent, movement time unavailable)"
+    prefix = "Demo " if record.get("demo") else ""
+    return f"{prefix}{label}  {start}\n{prefix}Finished  {finish}"
 
 
 def read_run(folder):
@@ -59,17 +78,20 @@ class RunHistory(tk.Toplevel):
     def __init__(self, app):
         super().__init__(app.root)
         self.app = app
-        self.title("Studio run history")
+        self.title("Studio history and interrupted jobs")
         self.transient(app.root)
         self.geometry("760x570")
         self.minsize(585, 400)
         body = ttk.Frame(self, padding=12)
         body.pack(fill="both", expand=True)
+        self.interruptions = tk.BooleanVar(value=False)
+        ttk.Checkbutton(body, text="Interrupted jobs only", variable=self.interruptions,
+                        command=self.reload).pack(anchor="w", pady=(0, 6))
         listing = ttk.Frame(body)
         listing.pack(fill="x")
         self.tree = ttk.Treeview(listing, columns=("status", "started"), height=8, selectmode="browse")
         for column, text, width in (("#0", "Job", 380), ("status", "Latest saved state", 130),
-                                    ("started", "Started", 180)):
+                                    ("started", "Runner started", 180)):
             self.tree.heading(column, text=text)
             self.tree.column(column, width=width, stretch=column == "#0")
         scroll = ttk.Scrollbar(listing, orient="vertical", command=self.tree.yview)
@@ -82,6 +104,8 @@ class RunHistory(tk.Toplevel):
         self.details.pack(fill="both", expand=True, pady=8)
         actions = ttk.Frame(body)
         actions.pack(fill="x")
+        self.recovery_button = ttk.Button(actions, text="Review recovery…", command=self.review_recovery)
+        self.recovery_button.pack(side="left", padx=(0, 6))
         self.save_button = ttk.Button(actions, text="Edit result...", command=self.edit)
         self.save_button.pack(side="left")
         self.folder_button = ttk.Button(actions, text="Open run folder", command=self.open_folder)
@@ -92,7 +116,9 @@ class RunHistory(tk.Toplevel):
 
     def reload(self):
         try:
-            self.folders = jobs.latest_jobs(100)
+            folders = jobs.latest_jobs(None if self.interruptions.get() else 100)
+            self.folders = [folder for folder in folders if not self.interruptions.get() or
+                            interrupted(jobs.read_json(folder / "state.json", {}) or {})]
         except OSError:
             self.folders = []
         self.tree.delete(*self.tree.get_children())
@@ -116,17 +142,30 @@ class RunHistory(tk.Toplevel):
         if folder:
             doc, state, times, attempt, notes = read_run(folder)
             editable = bool(attempt and not state.get("demo") and state.get("phase") in FINISHED)
-            m = doc.get("material") or {}
-            lines = [str(folder), f"Saved recipe: {m.get('name', 'unknown')}, "
-                     f"S{m.get('power', '?')} at {m.get('feed', '?')} mm/min, {m.get('pitch', '?')} mm rows."]
+            material = doc.get("material") or {}
+            lines = [str(folder), f"Saved material label: {material.get('name') or 'Unknown'}",
+                     "Programmed recipe from job.json: " + saved_recipe(doc, folder)]
             if state:
                 lines.append(f"Latest runner elapsed: {fmt_dur(state['elapsed_s'])}"
                              if state.get("elapsed_s") is not None else "Runner elapsed unavailable.")
+                saved = jobs.read_json(folder / "timing.json", {}) or {}
+                for record in saved.get("prints", []):
+                    lines.append(print_dates(record))
                 for entry in times[-20:]:
                     if entry.get("real_s") is not None:
+                        if entry.get("recipe_change"):
+                            from .row_recipe import summary
+                            c = entry["recipe_change"]
+                            lines.append(f"Scan row {c['row'] + 1}, Y {c['y']:.3f} mm: "
+                                         f"{summary(c['previous'])} → {summary(c['settings'])}")
                         lines.append(f"{entry.get('run_start', '')}  {entry.get('title', 'Pass')}: "
                                      f"{entry['real_s']:.3f} s ({entry.get('ended') or 'unconfirmed'}; "
                                      f"{entry.get('start_basis') or 'start basis unavailable'}).")
+                        if "sent_date" not in entry:  # older jobs only recorded dates per pass
+                            start = entry.get("first_motion_wall") or entry.get("sent_wall")
+                            end = entry.get("idle_wall") if entry.get("ended") == "complete" else None
+                            if start or end:
+                                lines.append(f"  Pass start {start or 'unknown'}   Pass finish {end or 'unconfirmed'}")
             else:
                 lines.append("Prepared. No run result is recorded.")
             if notes:
@@ -138,6 +177,12 @@ class RunHistory(tk.Toplevel):
         self.details.configure(state="disabled")
         self.save_button.state(["!disabled"] if editable else ["disabled"])
         self.folder_button.state(["!disabled"] if folder else ["disabled"])
+        self.recovery_button.state(["!disabled"] if folder and interrupted(state) else ["disabled"])
+
+    def review_recovery(self):
+        folder = self.selected()
+        if folder is not None:
+            self.app.open_recovery(folder)
 
     def open_folder(self):
         folder = self.selected()

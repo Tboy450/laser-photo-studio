@@ -380,10 +380,18 @@ class SetupRestoreUI(unittest.TestCase):
         a.connect()
         self.until(lambda: a.connected and a.last_status is not None)
         mem = a.worker.memory
-        mem.arm(a.last_status, a.setup_context())
-        mem.begin("perimeter")
-        mem.protocol("status", status(-12, 8, "Run", wco=(0, 0, 0), feed=600))
-        mem.protocol("reset", "Grbl 1.1h")
+        observed, context = a.last_status, a.setup_context()
+
+        def interrupted_trace(_grbl):
+            # The live polling loop owns this position record. Simulate the
+            # protocol transition on its own thread, like a real device event.
+            mem.arm(observed, context)
+            mem.begin("perimeter")
+            mem.protocol("status", status(-12, 8, "Run", wco=(0, 0, 0), feed=600))
+            mem.protocol("reset", "Grbl 1.1h")
+
+        a.worker.submit("simulate interrupted trace", interrupted_trace)
+        self.until(lambda: not a.worker.busy and not mem.enabled and mem.data.get("reset"))
         a.connection_rebooted = True
         before = list(a.worker.ctrl.phys)
         with patch("lps.app_laser.messagebox.showinfo") as info, \

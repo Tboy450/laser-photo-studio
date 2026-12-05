@@ -1,3 +1,6 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import threading
 import unittest
 from collections import Counter
@@ -10,6 +13,54 @@ from lps.fakegrbl import FakeController, FakeWire
 
 
 class LiteralOutlines(unittest.TestCase):
+    def test_dither_enclosure_respects_transparent_notch_and_contains_every_dot(self):
+        data = np.full((60, 100, 4), 120, np.uint8)
+        data[..., 3] = 255
+        data[:30, 30:70, 3] = 0
+        stock = dict(presets.lid_piece(30, 28), shape="rect")
+        mat = presets.load_materials()[0].copy(style="floyd", pitch=.15, negative=False)
+        job = planner.build_job(Image.fromarray(data), mat, planner.Placement(stock, art_w=22))
+        self.assertGreater(len(job.trace_paths()), 1)
+        loop, = outlines.printed_image_guide(job)[0]
+        g = job.geom
+        canvas = Image.new("1", (2*g.cols+1, 2*g.rows+1))
+        from PIL import ImageDraw
+        ImageDraw.Draw(canvas).polygon([(round(2*(x-g.x0)/g.x_pitch), round(2*(g.yt-y)/g.y_pitch))
+                                        for x,y in loop], fill=1)
+        inside = np.asarray(canvas)[1::2, 1::2]
+        self.assertFalse(inside[g.rows//4, g.cols//2])
+        self.assertFalse(np.any((job.passes[0].cells > 0) & ~inside))
+
+    def test_imported_closed_curve_ignores_padded_box_and_unsupported_motion(self):
+        from lps import gcodeinfo
+        with TemporaryDirectory() as d:
+            path = Path(d) / "shape.nc"
+            body = ("; Picture box [mm]: X0 Y0 W40 H30\nG21 G90\nM5\nG1 X4 Y2 F200\n"
+                    "M4 S100\nG1 X20 Y2\nX20 Y8\nX10 Y5\nX4 Y8\nX4 Y2\nM5\n")
+            path.write_text(body)
+            info = gcodeinfo.analyse(path)
+            self.assertEqual(info["alignment_paths"], [[(4,2),(20,2),(20,8),(10,5),(4,8),(4,2)]])
+            path.write_text(body + "G20\n")
+            self.assertEqual(gcodeinfo.analyse(path)["alignment_paths"], [])
+
+    def test_filled_rows_without_grid_lap_round_the_row_bands_of_separate_patches(self):
+        from lps import gcodeinfo
+        rows = []
+        for x0, y0 in ((0, 0), (10, 4), (20, 0)):          # three separate filled patches, rows 0.15 mm apart
+            for i in range(12):
+                y = y0 + i * .15
+                rows.append(f"G1 X{x0 - 1:.3f} Y{y:.3f} F6000 S0\nM4 S0\nG1 X{x0 + 3:.3f} Y{y:.3f} F500 S800\nM5 S0\n")
+        with TemporaryDirectory() as d:
+            path = Path(d) / "patches.nc"
+            path.write_text("; Material: test | Black & white | rows 0.15 mm | Look: x\nG21 G90\nM5\n" + "".join(rows))
+            info = gcodeinfo.analyse(path)
+        loop, = info["alignment_paths"]
+        verts = np.asarray(loop)
+        self.assertEqual(loop[0], loop[-1])
+        self.assertAlmostEqual(verts[:, 1].min(), -.075, places=4)       # half a row below the lowest burn line
+        self.assertAlmostEqual(verts[:, 1].max(), 4 + 11 * .15 + .075, places=4)
+        self.assertAlmostEqual(np.ptp(verts[:, 0]), 24, places=4)          # burns run X-1..X+3 of each patch
+
     def test_keepout_breaks_printed_ring_but_retains_intended_alignment_circle(self):
         y, x = np.indices((160, 160))
         radius = np.hypot(x - 79.5, y - 79.5)

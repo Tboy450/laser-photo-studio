@@ -1,11 +1,12 @@
 """Dialogs: start checklist, resume-after-dropout wizard, test grid, settings, simple forms."""
 from __future__ import annotations
 
+import math
 import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import jobs, machine, presets
+from . import jobs, machine, presets, row_recipe
 from .presets import STYLES, Material
 from .ui_common import COLORS, ScrollFrame, paint, wrap_label
 
@@ -387,18 +388,20 @@ class LidLadderDialog(tk.Toplevel):
 
 
 class TestGridDialog(tk.Toplevel):
-    def __init__(self, master, mat: Material):
+    def __init__(self, master, mat: Material, current=None):
         super().__init__(master)
-        self.title("Test grid for a new material")
+        self.title("Material test grid")
         self.transient(master)
-        self.resizable(False, False)
         self.result = None
-        f = ttk.Frame(self, padding=16)
-        f.pack(fill="both", expand=True)
+        bar = ttk.Frame(self, padding=8)
+        bar.pack(side="bottom", fill="x")
+        page = ScrollFrame(self)
+        page.pack(fill="both", expand=True)
+        f = page.inner
         ttk.Label(f, text="Material test grid", style="H1.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        wrap_label(f, "Burns larger labelled patches: power across, speed down. Each patch has a solid top and a "
-                      "dot ramp below, so you can see both solid areas and shading. Pick the best-looking patch, "
-                      "then save it as your own preset.", width=430).grid(row=1, column=0, columnspan=2, sticky="w",
+        wrap_label(f, "Choose a labelled power-by-speed grid or a single row of notched swatches. "
+                      "The notched strip uses the selected print style. Each power and speed repeats at "
+                      "each specified row spacing.", width=430).grid(row=1, column=0, columnspan=2, sticky="w",
                                                                         pady=(4, 10))
         lo, hi = mat.test_power
         p_vals = ", ".join(str(int(round(lo + (hi - lo) * k / 4))) for k in range(5))
@@ -419,20 +422,56 @@ class TestGridDialog(tk.Toplevel):
         wrap_label(f, f"Suggested range for '{mat.name}'. Speeds above 3000 need longer laser-off run-ups "
                       "(about 10 mm at 6000), which the grid adds automatically.", style="Small.TLabel",
                    width=430).grid(row=8, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        bar = ttk.Frame(f)
-        bar.grid(row=9, column=0, columnspan=2, sticky="e", pady=(12, 0))
+        strip = ttk.Frame(f)
+        strip.grid(row=9, column=0, columnspan=2, sticky="we")
+        ttk.Radiobutton(strip, text="Single row of notched swatches, one patch per recipe",
+                        variable=self.content, value="notched-strip").grid(row=0, columnspan=2, sticky="w")
+        for line, (key, label, default) in enumerate((
+                ("pitches", "Strip row spacings (mm)", f"{mat.pitch:g}"),
+                ("height", "Strip centre above piece bottom (mm)", "8")), 1):
+            ttk.Label(strip, text=label).grid(row=line, column=0, sticky="w")
+            self.v[key] = tk.StringVar(value=default)
+            entry = ttk.Entry(strip, width=20, textvariable=self.v[key])
+            entry.grid(row=line, column=1, padx=(10, 0))
+            def update_entry(*_, widget=entry):
+                widget.state(["!disabled"] if self.content.get() == "notched-strip" else ["disabled"])
+            self.content.trace_add("write", update_entry)
+            update_entry()
+        if current and current.get("kind") in (None, "notched-strip"):
+            for key, var in self.v.items():
+                if key in current:
+                    val = current[key]
+                    var.set(", ".join(map(str, val)) if isinstance(val, list) else str(val))
+            self.content.set(current.get("kind") or current["content"])
         ttk.Button(bar, text="Cancel", command=self.destroy).pack(side="right")
-        ttk.Button(bar, text="Make test grid", command=self._ok).pack(side="right", padx=6)
+        ttk.Button(bar, text="Update preview", command=self._ok).pack(side="right", padx=6)
+        self.update_idletasks()
+        left, top, right, bottom = _recovery_work_area(master)
+        page.canvas.configure(width=min(f.winfo_reqwidth(), right-left-80),
+                              height=min(f.winfo_reqheight(), bottom-top-bar.winfo_reqheight()-96))
         self.grab_set()
         self.wait_window()
 
     def _ok(self):
         try:
             powers = [float(x) for x in self.v["powers"].get().replace(";", ",").split(",") if x.strip()]
-            speeds = [int(float(x)) for x in self.v["speeds"].get().replace(";", ",").split(",") if x.strip()]
+            speeds = [int(x) for x in self.v["speeds"].get().replace(";", ",").split(",") if x.strip()]
             patch, gap = float(self.v["patch"].get()), float(self.v["gap"].get())
         except ValueError:
-            messagebox.showerror("Check the numbers", "Use numbers separated by commas.", parent=self)
+            messagebox.showerror("Check the numbers", "Use comma-separated numbers and whole speeds in mm/min.", parent=self)
+            return
+        if self.content.get() == "notched-strip":
+            try:
+                pitches = [float(x.strip()) for x in self.v["pitches"].get().split(",") if x.strip()]
+                height = float(self.v["height"].get())
+                if not pitches or not powers or not speeds:
+                    raise ValueError("Enter at least one power, speed and row spacing.")
+            except ValueError as exc:
+                messagebox.showerror("Check the strip settings", str(exc), parent=self)
+                return
+            self.result = dict(kind="notched-strip", powers=powers, speeds=speeds, patch=patch, gap=gap,
+                               pitches=pitches, height=height)
+            self.destroy()
             return
         if not powers or not speeds or any(not 1 <= p <= 100 for p in powers) or any(not 100 <= s <= 6000 for s in speeds):
             messagebox.showerror("Check the numbers", "Powers must be 1-100 % and speeds 100-6000 mm/min.",
@@ -644,7 +683,7 @@ class RecoveryDialog(tk.Toplevel):
         self.conn.pack(anchor="w", pady=(4, 0))
         s2 = ttk.LabelFrame(self.steps, text="2. Verify the stop point", style="Card.TLabelframe")
         s2.pack(fill="x", pady=4)
-        txt = ("If the controller kept its alignment and reports the saved stop point, you can resume."
+        txt = ("Verify the head against the saved stop point and confirm the physical alignment."
                if self.kept else "Check the head against the end of the last mark. After a USB drop the saved "
                "point is a candidate. Turn the dot off before confirming. Confirmation records coordinates "
                "with the head stationary.")
@@ -666,6 +705,34 @@ class RecoveryDialog(tk.Toplevel):
             anchor="w", pady=(6, 0))
         self.pos = ttk.Label(s2, style="Muted.TLabel")
         self.pos.pack(anchor="w", pady=(4, 0))
+        self.recipe_fields = {}
+        checkpoint = self.res.get("row_checkpoint")
+        if checkpoint:
+            frame = ttk.LabelFrame(self.steps, text="Settings for the remaining rows", padding=8)
+            frame.pack(fill="x", pady=5)
+            settings = checkpoint["settings"]
+            ttk.Label(frame, text=f"Next scan row {checkpoint['row'] + 1} at Y {checkpoint['y']:.3f} mm.").grid(
+                columnspan=2, sticky="w")
+            gap_inputs = []
+            def show_gap_inputs(*_):
+                for entry in gap_inputs:
+                    entry.state(["!disabled"] if self.fast_gaps.get() else ["disabled"])
+            for line, (key, label) in enumerate(row_recipe.LABELS.items(), 1):
+                if key == "fast_blank_gaps":
+                    self.fast_gaps = tk.BooleanVar(self, value=settings[key])
+                    ttk.Checkbutton(frame, text=label, variable=self.fast_gaps).grid(
+                        row=line, columnspan=2, sticky="w")
+                else:
+                    value = settings[key] / 10 if key == "power" else settings[key]
+                    var = tk.StringVar(self, value=f"{value:g}")
+                    self.recipe_fields[key] = var
+                    ttk.Label(frame, text=label).grid(row=line, column=0, sticky="w", padx=(0, 8))
+                    entry = ttk.Entry(frame, textvariable=var, width=9)
+                    entry.grid(row=line, column=1, sticky="w")
+                    if key.startswith("blank_"):
+                        gap_inputs.append(entry)
+            self.fast_gaps.trace_add("write", show_gap_inputs)
+            show_gap_inputs()
         self.pause = tk.BooleanVar(value=bool(app.settings.get("pause_between_layers", True)))
         ttk.Checkbutton(self.steps, text="Pause after each remaining pass for a photo",
                         variable=self.pause).pack(anchor="w", pady=(4, 0))
@@ -691,7 +758,30 @@ class RecoveryDialog(tk.Toplevel):
         self.app.dot_off()
         self.destroy()
 
+    def record_available(self):
+        current = jobs.read_json(self.folder / "state.json", {}) or {}
+        keys = ("pid", "started", "phase", "resume", "completed", "position_record")
+        if any(current.get(key) != self.state.get(key) for key in keys):
+            messagebox.showinfo("Recovery record changed", "Reopen the run from History to review its latest stop point.",
+                                parent=self)
+            return False
+        return True
+
+    def connection_conflict(self):
+        if jobs.active_runner() or self.app.perim_running:
+            return "Finish the active laser operation first."
+        worker = self.app.worker
+        if worker and (("demo" in self.state and bool(self.state["demo"]) != worker.demo) or
+                       (self.state.get("port") and self.state["port"] != worker.port)):
+            return "Connect on the original port and match the run’s Demo setting before continuing."
+        return ""
+
     def declare(self):
+        if conflict := self.connection_conflict():
+            messagebox.showinfo("Recovery", conflict, parent=self)
+            return
+        if not self.record_available():
+            return
         if not self.app.connected or self.app.worker is None:
             messagebox.showinfo("Connect first", "Connect to the laser first (step 1).", parent=self)
             return
@@ -701,15 +791,30 @@ class RecoveryDialog(tk.Toplevel):
                                 "Turn off the 1% dot and wait for a fresh Idle position before confirming.",
                                 parent=self)
             return
-        if not self.kept and not messagebox.askyesno("Confirm the interrupted position",
-                "Does the physical head match the saved candidate endpoint? A write/acknowledgement is not proof "
-                "the move finished. Only declare this point after checking it.", parent=self):
+        if self.app.origin_set and not self.at_point():
+            messagebox.showinfo("Job zero is already set",
+                                "The head is away from the saved stop point. Keep the current zero. "
+                                "With the beam off, position the head at the saved coordinates and verify "
+                                "the last mark before confirming.", parent=self)
             return
-        if self.app.connected and self.app.worker is not None:
+        if not messagebox.askyesno("Verify the physical stop point",
+                "Is the head physically at the saved stop point on this piece? The controller can report "
+                "matching coordinates even after alignment was lost. Only confirm after checking the piece.",
+                parent=self, default="no"):
+            return
+        if (self.app.connected and self.app.worker is not None and not self.connection_conflict()
+                and self.record_available()):
+            if self.app.origin_set:
+                if self.at_point() and not self.app.status_stale():
+                    self.declared = True
+                    self.refresh()
+                return
+            self.app.worker.context = self.app.recovery_context(self.folder)
             self.app.worker.submit("declare", machine.set_origin_here, self.point[0], self.point[1], observed)
 
     def on_event(self, ev):
-        if ev[0] in ("connected", "disconnected", "rebooted", "link_lost"):
+        if (ev[0] in ("connected", "disconnected", "rebooted", "link_lost") or
+                ev[0] == "done" and ev[1] in ("origin", "here", "follow", "dot_follow", "restore_position", "unlock")):
             self.declared = False
         if ev[0] == "done" and ev[1] == "declare":
             self.declared = True
@@ -719,7 +824,7 @@ class RecoveryDialog(tk.Toplevel):
 
     def at_point(self):
         st = self.app.last_status
-        return bool(st and st.wpos and abs(st.wpos[0] - self.point[0]) < 0.05 and abs(st.wpos[1] - self.point[1]) < 0.05)
+        return bool(st and st.wpos and math.hypot(st.wpos[0] - self.point[0], st.wpos[1] - self.point[1]) <= 0.05)
 
     def refresh(self):
         if not self.winfo_exists():
@@ -741,6 +846,8 @@ class RecoveryDialog(tk.Toplevel):
         self.go.state(["disabled"] if blocked else ["!disabled"])
 
     def blocked_reason(self):
+        if conflict := self.connection_conflict():
+            return conflict
         st = self.app.last_status
         if not self.app.connected:
             return "Connect to the laser in step 1."
@@ -755,7 +862,7 @@ class RecoveryDialog(tk.Toplevel):
         worker = self.app.worker
         if worker and (worker.busy or not worker.tasks.empty()):
             return "Wait for the current laser control to finish."
-        if not (self.declared or self.kept and self.app.origin_set):
+        if not self.declared:
             return "Verify the physical stop point and confirm it in step 2."
         if not self.at_point():
             return "The reported head position does not match the saved stop point."
@@ -767,11 +874,33 @@ class RecoveryDialog(tk.Toplevel):
     def resume(self):
         if not self.ready():
             return
-        if not messagebox.askokcancel("Resume", "Continue engraving from the saved stop point now?", parent=self):
+        edit = None
+        review = "Continue engraving from the saved stop point now?"
+        check = self.res.get("row_checkpoint")
+        if check:
+            try:
+                settings = row_recipe.parse({k: v.get() for k, v in self.recipe_fields.items()}, self.fast_gaps.get())
+                if settings != check["settings"]:
+                    _, body, digest = row_recipe.prepare(self.folder, self.res.get("row_changes", []), check, settings)
+                    travel = row_recipe.bounds(body, check["index"], self.point)
+                    edit = dict(settings=settings, digest=digest, travel=travel)
+                    before = row_recipe.summary(check["settings"])
+                    after = row_recipe.summary(settings)
+                    review = (f"From scan row {check['row'] + 1}, Y {check['y']:.3f} mm:\n"
+                              f"Previously: {before}\nRemaining: {after}\n\n"
+                              f"Check clearance for travel including run-up, return and park:\n"
+                              f"X {travel[0]:.3f} to {travel[2]:.3f}, Y {travel[1]:.3f} to {travel[3]:.3f} mm."
+                              "\n\nResume with these settings?")
+            except (ValueError, KeyError, OSError) as exc:
+                messagebox.showerror("Cannot change remaining rows", str(exc), parent=self)
+                return
+        if not messagebox.askokcancel("Resume", review, parent=self):
             return
-        if not self.ready():
+        if not self.ready() or not self.record_available():
             return
         spec = dict(self.res)
+        if edit:
+            spec["edit_remaining"] = edit
         spec.pop("kept_position", None)
         spec.update(pause_between=self.pause.get(), park=[0.0, 0.0], completed=self.state.get("completed", []))
         self.close()

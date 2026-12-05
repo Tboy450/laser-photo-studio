@@ -18,8 +18,14 @@ from collections import deque
 NL = chr(10)
 from pathlib import Path
 
-from . import jobs, recovery, position_memory, eta
+from . import jobs, recovery, position_memory, eta, row_recipe
 from .machine import (ControllerError, Grbl, LinkError, SerialWire, check_settings, require_off)
+
+
+def event_date(at):
+    """Local calendar time, including the UTC offset in effect at the observed event."""
+    epoch = time.time() - (time.monotonic() - at)
+    return dt.datetime.fromtimestamp(epoch, dt.timezone.utc).astimezone().isoformat(timespec="milliseconds")
 
 
 class Runner:
@@ -32,6 +38,9 @@ class Runner:
             raise SystemExit(f"no job.json in {folder}")
         self.spec = jobs.read_json(self.folder / "run.json", {}) or {}
         self.control_queue = jobs.control_queue(self.folder, self.spec)
+        self.row_changes = list(self.spec.get("row_changes", []))
+        self.original_resume = None
+        self.pending_recipe = self.spec.get("edit_remaining")
         self.wire = wire
         self.settle = settle
         self.heartbeat = heartbeat
@@ -74,6 +83,7 @@ class Runner:
         initial_sent = min(initial_total, max(0, int(self.spec.get("start_index", 0))))
         self.state = dict(phase="starting", message="Starting...", pid=os.getpid(), job=self.job["name"],
                           started=dt.datetime.now().isoformat(timespec="seconds"), pass_index=self.pi,
+                          can_edit_rows=row_recipe.candidate(self.job),
                           pass_count=len(passes), completed=list(self.spec.get("completed", [])),
                           resume=None, laser_on=False, wpos=None, controller="", sent=initial_sent, pass_total=initial_total,
                           last_written=None, last_xy=None, progress=0.0, remaining_s=None, elapsed_s=0.0,
@@ -112,6 +122,10 @@ class Runner:
         self.state["position_record"] = self.memory.data
         if self.memory.enabled:
             self.memory.save()
+        if self.row_changes:
+            self.state["row_changes"] = self.row_changes
+            if self.state.get("resume"):
+                self.state["resume"]["row_changes"] = self.row_changes
         self._progress()
         if self.state.get("demo") and self.wire is not None and hasattr(self.wire, "ctrl"):
             c = self.wire.ctrl
@@ -134,6 +148,16 @@ class Runner:
         prev = jobs.read_json(self.folder / "timing.json", {}) or {}
         self.timing = list(prev.get("passes", []))          # a resumed job keeps the earlier runs' timings
         self.state["timer"] = dict(job_t0=self.t0_wall, job_end=None, pass_t0=None, pass_end=None, pass_index=None)
+        self.prints = list(prev.get("prints", []))
+        demo = self.state["demo"]
+        resumed = self.spec.get("continuation", bool(self.pi or self.spec.get("start_index") or self.spec.get("lead")))
+        if resumed and self.prints and self.prints[-1]["demo"] == demo and not self.prints[-1]["finished"]:
+            self.print_clock = self.prints[-1]
+        else:
+            self.print_clock = dict(started=None, finished=None, basis=None, demo=demo,
+                                    partial=bool(resumed))
+            self.prints.append(self.print_clock)
+        self.state["timer"]["print_clock"] = self.print_clock
         f = self.folder / "status-trace.csv"
         new = not f.exists()
         self.trace = open(f, "a", encoding="utf-8", newline="")
@@ -155,15 +179,25 @@ class Runner:
         if c is not None and c["first_motion_ms"] is None and st.state in ("Run", "Jog") and not self.parking:
             c["first_motion_ms"] = self.ms(st.at)
             c["first_motion_wall"] = wall
+            if self.print_clock["started"] is None:
+                self.print_clock.update(started=event_date(st.at), basis="first movement")
+                self.write_timing()
 
     def pass_started(self, pi, p):
         now = time.monotonic()
         self.cur_timing = dict(pass_index=pi, title=p["title"], est_s=float(p.get("est_s", 0.0)),
-                               run_start=self.trace_start, sent_ms=self.ms(now),
+                               run_start=self.trace_start, sent_ms=self.ms(now), sent_date=event_date(now),
                                sent_wall=dt.datetime.fromtimestamp(self.wall(now)).isoformat(timespec="milliseconds"),
                                first_motion_ms=None, first_motion_wall=None, idle_ms=None, idle_wall=None,
                                real_s=None, real_over_planned=None, ended=None)
         self.state["timer"].update(pass_t0=self.wall(now), pass_end=None, pass_index=pi)
+        if self.row_changes:
+            self.cur_timing["effective_recipe"] = self.row_changes[-1]["settings"]
+            if self.pending_recipe:
+                self.cur_timing["recipe_change"] = self.row_changes[-1]
+                c = self.row_changes[-1]
+                self.log(f"Remaining raster from scan row {c['row'] + 1} at Y {c['y']:.3f}: "
+                         f"{row_recipe.summary(c['previous'])} -> {row_recipe.summary(c['settings'])}")
         self.timing.append(self.cur_timing)
         self.write_timing()
 
@@ -180,6 +214,11 @@ class Runner:
                             "handed to the controller (no movement report before it ended)")
         c["real_over_planned"] = round(c["real_s"] / c["est_s"], 4) if c["est_s"] > 0 else None
         c["ended"] = how
+        if how == "complete":
+            if self.print_clock["started"] is None:
+                self.print_clock.update(started=c["sent_date"], basis="pass sent")
+            if c["pass_index"] == len(self.job["passes"]) - 1:
+                self.print_clock["finished"] = event_date(at)
         self.state["timer"]["pass_end"] = self.wall(at)
         self.state["timer"]["last_pass"] = dict(title=c["title"], real_s=c["real_s"], est_s=c["est_s"],
                                                 ratio=c["real_over_planned"])
@@ -191,7 +230,7 @@ class Runner:
     def write_timing(self):
         doc = dict(note="Times in ms from this run's start (monotonic clock). real_s = first reported movement to "
                         "the controller reporting Idle after the pass. 'sent' only means handed to the controller.",
-                   passes=self.timing)
+                   passes=self.timing, prints=self.prints)
         jobs.write_json(self.folder / "timing.json", doc)
 
     def stop_timer(self):
@@ -386,6 +425,42 @@ class Runner:
             if jobs.sha256(f) != p["sha256"]:
                 raise ControllerError(f"{p['file']} changed after it was checked. Re-save the job.")
             out.append(jobs.read_body(f))
+        if self.state["can_edit_rows"]:
+            self.state["can_edit_rows"] = row_recipe.uniform_marks(out[0]) is not None
+        if self.row_changes or self.pending_recipe:
+            if not row_recipe.candidate(self.job) or self.pi != 0:
+                raise ControllerError("Recipe editing requires one ordinary saved picture raster.")
+            if self.pending_recipe:
+                previous_state = jobs.read_json(self.folder / "state.json", {}) or {}
+                prior = previous_state.get("resume") or {}
+                check = prior.get("row_checkpoint")
+                if check and previous_state.get("phase") == "stopped":
+                    self.original_resume = prior
+                if (not check or previous_state.get("phase") != "stopped" or
+                        bool(previous_state.get("demo")) != bool(self.spec.get("demo")) or
+                        previous_state.get("port") != self.spec.get("port") or
+                        check != self.spec.get("row_checkpoint") or not prior.get("kept_position") or
+                        prior.get("row_changes", []) != self.row_changes or
+                        self.spec.get("expected_start") != prior.get("expected_start") or
+                        self.spec.get("start_index") != prior.get("start_index") or
+                        check["source"] != self.job["passes"][0]["sha256"]):
+                    raise ControllerError("The saved clean row stop has changed. Reopen Resume.")
+                change, body, digest = row_recipe.prepare(self.folder, self.row_changes, check,
+                                                          self.pending_recipe["settings"])
+                if digest != self.pending_recipe["digest"]:
+                    raise ControllerError("Remaining commands changed since review. Reopen Resume.")
+                self.spec.update(start_index=check["index"], lead=["M5 S0"])
+                self.state["sent"] = check["index"]
+                change["previous"] = check["settings"]
+                self.row_changes.append(change)
+            else:
+                body = row_recipe.rebuild(self.folder, self.row_changes)
+            travel = row_recipe.bounds(body, self.spec["start_index"], self.spec["expected_start"])
+            if self.pending_recipe and travel != self.pending_recipe["travel"]:
+                raise ControllerError("Remaining travel changed since review. Reopen Resume.")
+            self.env = [round(v + sign, 2) for v, sign in zip(travel, (-1, -1, 1, 1))]
+            self.state["effective_recipe"] = self.row_changes[-1]["settings"]
+            out[0] = body
         self.eta_components = dict(engraving_s=0., laser_off_s=0., dwell_s=0., overhead_s=0.)
         for i, body in enumerate(out):
             if i < int(self.spec.get('start_pass', 0)) or i in self.state['completed']:
@@ -524,6 +599,7 @@ class Runner:
             keep_awake(True)
             bodies = self.load_passes()
             self.connect()
+            self.original_resume = None
             self.start_timer()
             n = len(bodies)
             start_index = int(self.spec.get("start_index", 0))
@@ -553,11 +629,15 @@ class Runner:
                     return self.finish_estop(bodies)
                 if res.startswith("stop:"):
                     idx = int(res.split(":")[1])
-                    self.pass_ended("stopped", self.wait_idle(120).at)
+                    settled = self.wait_idle(120)
+                    self.pass_ended("stopped", settled.at)
                     self.g.command("M5 S0")
                     point = self.last_xy or self.park_xy
                     self.state["resume"] = recovery.resume_spec(body, pi, idx, point, self.hop)
                     self.state["resume"]["kept_position"] = True
+                    check = row_recipe.checkpoint(self.job, body, idx, point, settled, self.row_changes)
+                    if check:
+                        self.state["resume"]["row_checkpoint"] = check
                     self.phase("stopped", f"Stopped after a row in {p['title']}. Position kept, laser off. "
                                           "Resume will continue with the next row.")
                     return "stopped"
@@ -666,7 +746,20 @@ class Runner:
             return None
         return recovery.resume_spec(body, pi, max(0, idx), point, self.hop)
 
+    def restore_unstarted_edit(self):
+        self.state.pop("effective_recipe", None)
+        self.state.pop("row_changes", None)
+        self.row_changes = self.original_resume.get("row_changes", [])
+        self.state["resume"] = dict(self.original_resume)
+        if self.g is not None:
+            self.state["resume"].pop("row_checkpoint", None)
+            self.state["resume"]["kept_position"] = False
+
     def dropout(self, msg, bodies):
+        if self.original_resume:
+            self.restore_unstarted_edit()
+            self.phase("dropout", f"USB connection lost before the edited rows started. Verify position. {msg}")
+            return "dropout"
         self.state["resume"] = self.dropout_resume(bodies) if self.state["phase"] not in ("connecting", "starting") \
             else None
         if self.state["resume"]:
@@ -695,6 +788,11 @@ class Runner:
                 self.g.command("M5 S0")
             except Exception:
                 pass
+        if self.original_resume:
+            self.restore_unstarted_edit()
+            if self.g is None:
+                self.phase("stopped", f"Could not apply remaining-row settings: {msg}")
+                return "stopped"
         self.phase("fault", f"Stopped: {msg}")
         return "fault"
 

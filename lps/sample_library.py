@@ -14,7 +14,7 @@ from PIL import ImageTk
 from . import imaging, jobs, presets, samples
 
 
-MATERIALS = ("Tin", "Slate", "Glass", "Wood")
+MATERIALS = ("Tin", "Slate", "Glass", "Wood", "Canvas", "Mylar", "Leather")
 KINDS = {"reference": "Reference", "image": "Image input", "job": "Saved job"}
 PHOTO_ONLY = {".heic", ".heif"}
 CATALOG_SETTING = "project_sample_catalog"
@@ -27,6 +27,55 @@ OPEN_HELP = {
 }
 
 
+def saved_dimensions(doc):
+    """Dimensions from the selected job.json. All sizes describe the saved plan."""
+    geom = doc.get("geometry") or {}
+    if not isinstance(geom, dict):
+        geom = {}
+    def size(box):
+        if (isinstance(box, list) and len(box) == 4
+                and all(type(n) in (int, float) and math.isfinite(n) for n in box)
+                and box[2] >= box[0] and box[3] >= box[1]):
+            return f"{box[2] - box[0]:.2f} × {box[3] - box[1]:.2f} mm"
+        return "Unknown"
+
+    piece = doc.get("piece") or {}
+    stock = geom.get("piece_rect")
+    if stock is None and isinstance(piece, dict):
+        stock = [0, 0, piece.get("w"), piece.get("h")]
+    return "\n".join((
+        f"Nominal stock (saved setup): {size(stock)}",
+        f"Usable face bounds after margins: {size(geom.get('usable_rect'))}",
+        f"Image including padding (saved raster): {size(doc.get('picture_bbox'))}",
+        f"Engraved marks (planned powered footprint): {size(doc.get('burn_bbox'))}",
+    ))
+
+
+def saved_recipe(doc, folder):
+    material = doc.get("material")
+    passes = doc.get("passes")
+    if (not isinstance(material, dict) or not isinstance(passes, list) or not passes
+            or not all(isinstance(p, dict) for p in passes)):
+        return "Saved print settings unknown."
+    picture = doc.get("editable_picture") or (doc.get("placement") and (folder / "picture.png").is_file())
+    if (doc.get("grid") or not picture
+            or any(p.get("kind", "rows") not in ("rows", "features") for p in passes)):
+        return "Individual pass files contain the programmed settings. The material label alone cannot describe this job."
+    fields = {"power", "feed", "style", "pitch", "scan_direction"}
+    if material.get("style") == "layers":
+        fields.add("tone_power")
+    if material.get("style") == "grayscale":
+        fields.add("power_min")
+    if fields <= material.keys():
+        try:
+            recipe = presets.Material.from_dict(material)
+            return (presets.describe_recipe(recipe, len(passes)) +
+                    f" Saved row spacing setting: {recipe.pitch:g} mm")
+        except (KeyError, ValueError, TypeError):
+            pass
+    return "Saved print settings unknown."
+
+
 def saved_setup(path):
     doc = jobs.read_json(path)
     if not isinstance(doc, dict):
@@ -35,22 +84,7 @@ def saved_setup(path):
     piece = doc.get("piece")
     if isinstance(piece, dict) and isinstance(piece.get("name"), str):
         lines.append(f"Saved piece: {piece['name']}")
-    material = doc.get("material")
-    passes = doc.get("passes")
-    if isinstance(material, dict) and isinstance(passes, list) and passes and all(
-            isinstance(p, dict) and p.get("kind", "rows") in ("rows", "features") for p in passes):
-        try:
-            recipe = presets.Material.from_dict(material)
-            if {"power", "feed", "style", "pitch", "scan_direction"} <= material.keys():
-                lines.append(presets.describe_recipe(recipe, len(passes)))
-                lines.append(f"Saved row spacing setting: {recipe.pitch:g} mm")
-        except (KeyError, ValueError, TypeError):
-            pass  # Missing or unsupported values will be checked by the editable loader.
-    for field, label in (("picture_bbox", "Image including padding"), ("burn_bbox", "Engraved marks")):
-        box = doc.get(field)
-        if isinstance(box, list) and len(box) == 4 and all(
-                type(n) in (int, float) and math.isfinite(n) for n in box):
-            lines.append(f"{label}: {box[2] - box[0]:.2f} × {box[3] - box[1]:.2f} mm")
+    lines += [saved_recipe(doc, Path(path).parent), saved_dimensions(doc)]
     return "\n".join(lines) or "Saved dimensions unavailable."
 
 
@@ -95,8 +129,13 @@ def read_catalog(path: Path) -> list[Entry]:
     if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("entries"), list):
         raise ValueError("Expected a version 1 Studio sample catalog.")
 
+    # Dev7 reads only entries and rejects materials it does not know. Keep those
+    # entries readable while newer builds show the complete catalog.
+    extra = data.get("additional_entries", [])
+    if not isinstance(extra, list):
+        raise ValueError("Additional catalog entries must be a list.")
     entries, ids = [], set()
-    for number, row in enumerate(data["entries"], 1):
+    for number, row in enumerate(data["entries"] + extra, 1):
         fields = ("id", "title", "material", "kind", "path", "project", "notes")
         if not isinstance(row, dict) or any(not isinstance(row.get(key), str) for key in fields):
             raise ValueError(f"Catalog entry {number} has missing or invalid fields.")
@@ -112,7 +151,7 @@ def read_catalog(path: Path) -> list[Entry]:
 
 
 class SampleLibrary(tk.Toplevel):
-    def __init__(self, app):
+    def __init__(self, app, saved_only=False):
         super().__init__(app.root)
         self.app = app
         self.title("Samples & Jobs")
@@ -134,6 +173,9 @@ class SampleLibrary(tk.Toplevel):
         self.material.current(0)
         self.material.pack(side="left", padx=6)
         self.material.bind("<<ComboboxSelected>>", lambda _event: self.refresh())
+        self.saved_only = tk.BooleanVar(value=saved_only)
+        ttk.Checkbutton(bar, text="Saved jobs only", variable=self.saved_only,
+                        command=self.refresh).pack(side="left")
         self.recent = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text="Recent jobs", variable=self.recent, command=self.refresh).pack(side="left")
         ttk.Button(bar, text="Choose catalog...", command=self.choose_catalog).pack(side="right")
@@ -143,10 +185,10 @@ class SampleLibrary(tk.Toplevel):
 
         listing = ttk.Frame(box)
         listing.pack(fill="both", expand=True)
-        self.listing = ttk.Treeview(listing, columns=("material", "kind", "availability"), show="tree headings",
+        self.listing = ttk.Treeview(listing, columns=("material", "kind", "date", "availability"), show="tree headings",
                                     selectmode="browse", height=7)
         for key, title, width in (("#0", "Sample", 250), ("material", "Material", 65),
-                                  ("kind", "Type", 105), ("availability", "File", 85)):
+                                  ("kind", "Type", 92), ("date", "Job date", 90), ("availability", "File", 70)):
             self.listing.heading(key, text=title)
             self.listing.column(key, width=width, stretch=key == "#0")
         scroller = ttk.Scrollbar(listing, orient="vertical", command=self.listing.yview)
@@ -169,6 +211,7 @@ class SampleLibrary(tk.Toplevel):
         actions.pack(fill="x")
         self.open_button = ttk.Button(actions, command=self.open_entry)
         self.open_button.pack(side="left")
+        ttk.Button(actions, text="Browse for job file…", command=self.browse_job).pack(side="left", padx=(6, 0))
         self.copy_button = ttk.Button(actions, text="Copy path", command=self.copy_path)
         self.copy_button.pack(side="left", padx=6)
         ttk.Button(actions, text="Close", command=self.destroy).pack(side="right")
@@ -206,7 +249,10 @@ class SampleLibrary(tk.Toplevel):
         return ok
 
     def refresh(self):
-        self.entries = self.recent_entries() if self.recent.get() else self.catalog_entries
+        self.entries = (self.recent_entries() if self.recent.get() else
+                        self.saved_jobs() if self.saved_only.get() else self.catalog_entries)
+        if self.saved_only.get():
+            self.entries = [entry for entry in self.entries if entry.kind == "job"]
         self.listing.delete(*self.listing.get_children())
         material = self.material.get()
         groups = {}
@@ -224,9 +270,44 @@ class SampleLibrary(tk.Toplevel):
                                                           open=True)
                     parent = groups[key]
                 status = "Unavailable" if entry.unavailable() else "Present"
+                date = self.job_date(entry)
                 self.listing.insert(parent, "end", iid=f"item:{i}", text=entry.title,
-                                    values=(entry.material, KINDS[entry.kind], status))
+                                    values=(entry.material, KINDS[entry.kind], date, status))
         self.select()
+
+    def browse_job(self):
+        if self.app.open_saved_job():
+            self.destroy()
+
+    @staticmethod
+    def job_date(entry):
+        if entry.kind != "job" or entry.path.name != "job.json":
+            return ""
+        created = (jobs.read_json(entry.path, {}) or {}).get("created", "")
+        return created[:10] if isinstance(created, str) and len(created) >= 10 else ""
+
+    def saved_jobs(self):
+        entries = [entry for entry in self.catalog_entries if entry.kind == "job"]
+        known = {os.path.normcase(str(entry.path)) for entry in entries}
+        for folder in jobs.latest_jobs(100):
+            path = folder / "job.json"
+            if os.path.normcase(str(path)) in known:
+                continue
+            doc = jobs.read_json(path, {}) or {}
+            grid = doc.get("grid") or {}
+            editable = doc.get("editable_picture") or doc.get("placement") and (folder / "picture.png").is_file()
+            if not editable and (not grid or grid.get("kind") not in (None, "notched-strip")):
+                continue
+            name = doc.get("name") or "Untitled job"
+            entries.append(Entry(str(path), name, self.job_material(doc), "job", path, "Local saved jobs",
+                                 "Saved Studio setup. Review Check after opening."))
+        return entries
+
+    @staticmethod
+    def job_material(doc):
+        look = (doc.get("material") or {}).get("look")
+        return {"glass": "Glass", "slate": "Slate", "pine": "Wood", "lightwood": "Wood",
+                "darkwood": "Wood", "tin": "Tin", "blacktin": "Tin", "leather": "Leather"}.get(look, "")
 
     def recent_entries(self):
         known = {os.path.normcase(str(item.path)): item for item in self.catalog_entries if item.kind == "job"}
@@ -241,9 +322,7 @@ class SampleLibrary(tk.Toplevel):
                 entries.append(match)
                 continue
             doc = jobs.read_json(path, {}) or {}
-            material = doc.get("material", {}).get("look")
-            label = {"glass": "Glass", "slate": "Slate", "pine": "Wood",
-                     "lightwood": "Wood", "darkwood": "Wood", "tin": "Tin"}.get(material, "")
+            label = self.job_material(doc)
             entries.append(Entry(str(path), doc.get("name") or path.parent.name, label, "job", path,
                                  "Recent", "Previously opened as an editable Studio job."))
         return entries
@@ -259,10 +338,16 @@ class SampleLibrary(tk.Toplevel):
         text = "Select a sample to see its notes and file path."
         action = "Open sample"
         if entry:
-            setup = saved_setup(entry.path) if entry.kind == "job" and not problem else ""
-            text = "\n".join(filter(None, (problem, OPEN_HELP[entry.kind], setup,
+            setup = (saved_setup(entry.path) if entry.kind == "job" and not problem else
+                     "Print size unknown from this file. See the project notes for any documented measurements."
+                     if entry.kind != "job" else "")
+            guidance = OPEN_HELP[entry.kind]
+            if entry.kind == "job" and not problem and (jobs.read_json(entry.path, {}) or {}).get("grid"):
+                guidance = ("Restores the saved test grid and placement. Use Material to edit the grid and "
+                            "Size to review the piece and job zero. Check lists the verified output.")
+            text = "\n".join(filter(None, (problem, guidance, setup,
                                           entry.project, entry.notes, str(entry.path))))
-            action = {"reference": "View reference", "image": "Open artwork",
+            action = {"reference": "View reference photo", "image": "Open source artwork",
                       "job": "Open editable job"}[entry.kind]
             if not problem and entry.kind != "job" and entry.path.suffix.lower() not in PHOTO_ONLY:
                 try:

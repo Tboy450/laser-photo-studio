@@ -45,6 +45,28 @@ class PictureJobUI(unittest.TestCase):
         self.folder=jobs.save_job(self.job,verify.verify_job(self.job),picture=image,
             folder=self.path/'input',extra=dict(look=self.look,placement=self.place,keep_proportions=True))
 
+    def test_laser_resume_button_opens_clean_row_recipe_controls(self):
+        from lps import row_recipe
+        a = self.a
+        body = self.job.passes[0].commands
+        row, y = row_recipe.heads(body)[2]
+        settings = row_recipe.values(self.job.material)
+        state = dict(phase="stopped", resume=dict(start_index=row, start_pass=0, expected_start=[0., 0.],
+                     kept_position=True, row_checkpoint=dict(row=2, index=row, y=y, settings=settings)))
+        a.active_folder = a.owned_run_folder = self.folder
+        jobs.write_json(self.folder / "state.json", state)
+        a._show_run(state, False)
+        a.btn_resume.invoke()
+        win = a._recovery_dialog
+        try:
+            self.assertEqual(set(win.recipe_fields), set(row_recipe.LABELS) - {"fast_blank_gaps"})
+            self.assertEqual(win.recipe_fields["power"].get(), f"{settings['power']/10:g}")
+            self.assertTrue(win.go.instate(["disabled"]))
+            self.assertIn("Connect", str(win.resume_reason.cget("text")))
+            self.assertEqual(win.go.master.master.pack_info()["side"], "bottom")
+        finally:
+            win.close()
+
     def tearDown(self):
         for task in self.root.tk.call('after','info'):self.root.tk.call('after','cancel',task)
         self.root.destroy()
@@ -63,6 +85,182 @@ class PictureJobUI(unittest.TestCase):
         planner.compile_job(self.a.job)
         self.a.report=verify.verify_job(self.a.job);self.a.compiled_gen=self.a.gen
         self.assertTrue(self.a.report['ok'])
+
+    def test_native_mixed_strip_size_material_check_and_reopen(self):
+        from lps import swatch_strip
+        a = self.a
+        mat = self.job.material.copy(style="floyd", passes=1, feed=400, power=500, interlace=1,
+                                     scan_direction="forward", row_feed=2500, hop_feed=2500, runup=.5)
+        piece = dict(shape="rect", name="Sample sheet", origin="lower-left", w=80, h=30,
+                     margins=[0.,0.,0.,0.], keepouts=[])
+        spec = dict(kind="notched-strip", powers=[5,25], speeds=[300,125], pitches=[.20,.15],
+                    height=8., patch=2., gap=1.9)
+        job = swatch_strip.build(mat, planner.Placement(piece), spec, "mixed")
+        planner.compile_job(job)
+        report = verify.verify_job(job)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["segments"], 92)
+        folder = jobs.save_job(job, report, folder=self.path/"strip",
+                               extra=dict(grid=spec, placement=dict(fit="whole",dx=0.,dy=0.,art_w=None)))
+        self.assertTrue(a.open_saved_job(folder/"job.json"))
+        self.assertEqual(a.piece["origin"], "lower-left")
+        self.assertEqual(a.grid_spec,spec)
+        self.assertIn("0.2, 0.15",str(a.active_recipe.cget("text")))
+        self.assertIn("notched swatches",a.placement_summary(a.job, a.report, a.build_params()[1]))
+        self.assertEqual(a.job.passes[0].commands,job.passes[0].commands)
+        a.dx += 1.
+        a.changed()
+        self.pump()
+        self.compile()
+        self.assertAlmostEqual(a.job.burn_bbox()[0],job.burn_bbox()[0]+1,places=3)
+        path=a.save_current_job(quiet=True)
+        moved=list(a.job.passes[0].commands)
+        self.assertTrue(a.open_saved_job(path))
+        self.assertEqual(a.job.passes[0].commands,moved)
+        self.assertEqual([t.material.pitch for t in a.job.passes[0].tiles],[.2,.15]*4)
+        corrupt=list(moved)
+        i=next(i for i,line in enumerate(corrupt) if line.endswith("S250"))
+        corrupt[i]=corrupt[i].replace("S250","S200")
+        self.assertFalse(verify.verify_pass(a.job,a.job.passes[0],corrupt)["ok"])
+
+    def test_fifty_swatch_canvas_roster_opens_checks_and_reopens_with_every_recipe(self):
+        # A 50-swatch Floyd test fixture with lower-left zero and two spacings per speed.
+        from lps import swatch_strip
+        a = self.a
+        mat = presets.BUILTIN[0].copy(pitch=.15, feed=300, power=50, style="floyd", passes=1, interlace=1,
+                                      row_feed=2500, hop_feed=2500, runup=.5, scan_direction="forward")
+        piece = dict(name="Canvas", shape="rect", w=201.6125, h=252.4125, origin="lower-left",
+                     margins=[0.] * 4, keepouts=[])
+        spec = dict(kind="notched-strip", powers=[5, 10, 15, 20, 25], speeds=[300, 250, 200, 150, 125],
+                    pitches=[.2, .15], patch=2., gap=1.9, height=8.)
+        job = swatch_strip.build(mat, planner.Placement(piece), spec, "canvas roster")
+        planner.compile_job(job)
+        report = verify.verify_job(job)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["cells"], 10375)
+        self.assertEqual(tuple(report["travel"]), (0.0, 0.0, 197.856, 8.9))
+        self.assertAlmostEqual(job.est_s, 653.8, delta=.1)
+        folder = jobs.save_job(job, report, folder=self.path / "roster",
+                               extra=dict(grid=spec, placement=dict(fit="whole", dx=0., dy=0., art_w=None)))
+        self.assertTrue(a.open_saved_job(folder / "job.json"))
+        self.assertEqual(a.piece["origin"], "lower-left")
+        self.assertEqual(a.job.passes[0].commands, job.passes[0].commands)
+        expected = [(power, speed, pitch, round(5.256 + 3.9 * i, 3), "8.000")
+                    for i, (power, speed, pitch) in enumerate((p, s, r) for p in spec["powers"]
+                                                               for s in spec["speeds"] for r in spec["pitches"])]
+        rows = [a.swatch_table.item(item, "values") for item in a.swatch_table.get_children()]
+        self.assertEqual(len(rows), 50)
+        for i, (row, (power, speed, pitch, x, y)) in enumerate(zip(rows, expected), 1):
+            self.assertEqual(row, (str(i), f"{power:g}", str(speed), f"{pitch:g}", f"{x:.3f}, {y}"))
+        powered = [int((t.passes[0].cells > 0).any(axis=1).sum()) for t in a.job.passes[0].tiles]
+        self.assertEqual(powered, [10, 13] * 25)
+        again = a.save_current_job(quiet=True)
+        self.assertTrue(a.open_saved_job(again))
+        self.assertEqual(a.job.passes[0].commands, job.passes[0].commands)
+        self.assertEqual([(t.material.power, t.material.feed, t.material.pitch) for t in a.job.passes[0].tiles],
+                         [(round(p * 10), s, r) for p, s, r, _, _ in expected])
+
+        # SHA-256 of the independent reference body, LF joined without preamble.
+        from hashlib import sha256
+        from PIL import ImageTk
+        from lps.dialogs import TestGridDialog
+        def assert_reference():
+            commands = a.job.passes[0].commands
+            self.assertEqual(len(commands), 4028)
+            self.assertEqual(sha256("\n".join(commands).encode()).hexdigest(),
+                             "65dfad7f494e18202ab78280c9639b61c41b8c0a3a1064c0cf3323aecf75fa76")
+        assert_reference()
+        self.root.geometry("1280x800+20000+20000")
+        self.root.deiconify()
+        self.root.update()
+        for tab in range(5):
+            self.assertEqual(str(a.nb.tab(tab, "state")), "normal")
+        def assert_preview():
+            self.assertEqual(a.preview.view.get(), "map")
+            self.root.update_idletasks()
+            a.preview.redraw()
+            canvas = a.preview.canvas
+            image = next(i for i in canvas.find_all() if canvas.type(i) == "image"
+                         and canvas.itemcget(i, "image") == str(a.preview._photo))
+            x0, y0, x1, y1 = canvas.bbox(image)
+            self.assertTrue(0 <= x0 < x1 <= canvas.winfo_width())
+            self.assertTrue(0 <= y0 < y1 <= canvas.winfo_height())
+            pixels = np.asarray(ImageTk.getimage(a.preview._photo).convert("L"))
+            marks = pixels.min(axis=0) < 220
+            self.assertEqual(np.count_nonzero(marks & ~np.r_[False, marks[:-1]]), 50)
+        def check():
+            self.pump()
+            a.goto(3)
+            a.check_job()
+            until = time.monotonic() + 15
+            while a.compiled_gen != a.gen and time.monotonic() < until:
+                self.root.update()
+                time.sleep(.01)
+            self.assertEqual(a.compiled_gen, a.gen)
+            self.assertTrue(a.report["ok"])
+        assert_preview()
+        a.goto(3)
+        self.root.geometry("1050x700+20000+20000")
+        self.root.update()
+        last = a.swatch_table.get_children()[-1]
+        a.swatch_table.selection_set(last)
+        a.swatch_table.see(last)
+        self.root.update()
+        self.assertIn("13 powered rows", a.swatch_detail.cget("text"))
+        self.assertEqual(a._swatch_photo.width(), 80)
+        assert_preview()
+        self.assertEqual(a.preview.canvas.itemcget("swatch-id", "text"), "#50")
+        self.assertIn("Per-swatch", a.m_settings.cget("text"))
+        for key in ("power", "feed", "pitch"):
+            self.assertTrue(a.adv_vars[key][1].instate(["disabled"]))
+        a.goto(2)
+        a.nudge_step.set("1")
+        a.nudge(0, 1)
+        check()
+        for speed in (310, 300):
+            a.goto(1)
+            def edit():
+                dialog = next(w for w in self.root.winfo_children() if isinstance(w, TestGridDialog))
+                dialog.v["speeds"].set(f"{speed}, 250, 200, 150, 125")
+                dialog._ok()
+            self.root.after(100, edit)
+            a.test_grid()
+            check()
+            self.assertEqual(a.dy, 1.)
+            edited = list(a.job.passes[0].commands)
+            self.assertTrue(a.open_saved_job(a.save_current_job(quiet=True)))
+            self.assertEqual(a.job.passes[0].commands, edited)
+            self.assertEqual(a.mat.style, "floyd")
+            self.assertEqual(a.piece, piece)
+            self.assertEqual(a.swatch_table.item(a.swatch_table.get_children()[0], "values"),
+                             ("1", "5", str(speed), "0.2", "5.256, 9.000"))
+            assert_preview()
+        a.goto(2)
+        a.nudge(None, None)
+        check()
+        assert_reference()
+        self.assertEqual([a.swatch_table.item(i, "values") for i in a.swatch_table.get_children()], rows)
+
+    def test_normal_test_grid_save_open_and_recheck(self):
+        a = self.a
+        spec = dict(powers=[10, 25], speeds=[800, 1200], patch=4., gap=2., content="solid+ramp")
+        with patch("lps.app.TestGridDialog", return_value=SimpleNamespace(result=spec)):
+            a.test_grid()
+        self.pump()
+        self.compile()
+        original = [list(p.commands) for p in a.job.passes]
+        folder = a.save_current_job(quiet=True)
+        self.assertTrue(a.open_saved_job(folder / "job.json"))
+        self.assertEqual(a.grid_spec, spec)
+        self.assertIsNone(a.picture)
+        self.assertIn("Speed rows", str(a.pic_info.cget("text")))
+        a.changed()
+        self.pump()
+        self.compile()
+        self.assertEqual([p.commands for p in a.job.passes], original)
+        next_folder = a.save_current_job(quiet=True)
+        self.assertTrue(a.open_saved_job(next_folder))
+        self.assertEqual(a.grid_spec, spec)
 
     def test_oversize_whole_picture_preserves_ratio_and_can_open_old_checked_grid(self):
         image = Image.new('L', (200, 100), 0)
@@ -493,6 +691,7 @@ class PictureJobUI(unittest.TestCase):
         first.cells = np.zeros_like(cells)
         first.cells[8:12, 12:15] = 500
         job.passes.append(planner.PassPlan("other", "Other", "", "rows", cells))
+        job._outlines.clear()       # the app never edits an opened job's dots; opening already traced the old ones
         a.preview.view.set("map")
         a.preview.set_job(job)
         self.assertEqual(len(a.check_paths("sticker")), 2)
@@ -506,6 +705,45 @@ class PictureJobUI(unittest.TestCase):
         self.assertEqual(len(a.check_paths("sticker")), 2)
         a.completed_checks["sticker"] = a.check_key("sticker")
         self.assertTrue(a.ready_items()[4][0])
+
+    def test_image_perimeter_follows_concavity_and_groups_separate_swatches(self):
+        a = self.a
+        for stock in ("square100", "tin51face"):
+            piece = dict(self.job.piece, shape="rect", keepouts=[])
+            if stock == "tin51face":
+                piece = copy.deepcopy(presets.PIECES[stock])
+            a.piece = piece
+            image = Image.new("L", (100, 90), 255)
+            draw = ImageDraw.Draw(image)
+            draw.polygon([(10, 10), (60, 10), (60, 45), (80, 45), (80, 60), (10, 60)], fill=0)
+            path = self.path / (stock + ".png")
+            image.save(path)
+            a.open_picture(path)
+            a._customised(style="threshold", negative=False, pitch=.15)
+            self.pump()
+            self.compile()
+            paths = a.check_paths("image")
+            self.assertEqual(paths, a.job.trace_paths())
+            self.assertGreater(len(paths[0]), 5)
+            self.assertNotEqual(paths, a.check_paths("stock"))
+
+        image = Image.new("L", (180, 60), 255)
+        draw = ImageDraw.Draw(image)
+        for col, row in ((5, 40), (35, 20), (75, 4), (130, 24), (155, 40)):
+            draw.rectangle((col, row, col + 8, row + 6), fill=0)
+        image.save(path)
+        a.open_picture(path)
+        self.pump()
+        self.compile()
+        group, = a.check_paths("image")
+        self.assertEqual(group[0], group[-1])
+        self.assertEqual(len(a.check_paths("sticker")), 5)
+        verts = np.asarray(group)
+        self.assertGreater(np.ptp(verts[:, 0]), 2 * np.ptp(verts[:, 1]))
+        for island in a.job.trace_paths():
+            for x,y in island:
+                for (ax,ay),(bx,by) in zip(group, group[1:]):
+                    self.assertGreaterEqual((bx-ax)*(y-ay)-(by-ay)*(x-ax), -1e-7)
 
     def test_image_perimeter_uses_padded_ring_or_explicit_border_without_changing_burn(self):
         a = self.a
@@ -627,6 +865,7 @@ class PictureJobUI(unittest.TestCase):
         self.assertTrue(lib.open_button.instate(["disabled"]))
         select(0)
         self.assertIn("photo viewer", lib.details.get("1.0", "end"))
+        self.assertIn("Print size unknown", lib.details.get("1.0", "end"))
         self.assertIn("Reference", lib.listing.item("item:0", "values"))
         with patch("lps.sample_library.os.startfile", create=True) as viewer:
             lib.open_button.invoke()
@@ -678,6 +917,23 @@ class PictureJobUI(unittest.TestCase):
         self.assertIn(str(jobs.SETTINGS_FILE), error.call_args.args[1])
         self.assertIn("did not attempt a connection to COM6", error.call_args.args[1])
 
+    def test_saved_job_browser_uses_jobs_folder_until_a_job_location_is_chosen(self):
+        a = self.a
+        a.settings["last_job_folder"] = str(self.path / "manager")
+        (self.path / "manager").mkdir()
+        self.assertEqual(a._picker_folder("job"), str(jobs.JOBS_DIR))
+        a.open_sample_library(saved_only=True)
+        library = a._sample_library
+        self.assertTrue(library.saved_only.get())
+        with patch("lps.app.filedialog.askopenfilename", return_value=str(self.folder / "job.json")) as picker:
+            library.browse_job()
+        self.assertEqual(picker.call_args.kwargs["initialdir"], str(jobs.JOBS_DIR))
+        self.assertIn("*.lpsjob", str(picker.call_args.kwargs["filetypes"]))
+        self.assertFalse(library.winfo_exists())
+        self.assertEqual(a._picker_folder("job"), str(self.folder))
+        self.assertFalse(a.connected)
+        self.assertFalse(a.origin_set)
+
     def test_portable_job_opens_through_file_drop_without_connection_or_zero(self):
         a = self.a
         destination = self.path / "portable with spaces.lpsjob"
@@ -722,6 +978,159 @@ class PictureJobUI(unittest.TestCase):
         self.assertEqual((original.art_w, original.art_h), (updated.art_w, updated.art_h))
         self.assertEqual(a.job.material.pitch, self.job.material.pitch)
         self.assertFalse(a.connected)
+
+    def test_native_roster_image_perimeter_completes_and_can_retry_after_failure(self):
+        from lps import position_memory
+        from lps.dialogs import TestGridDialog
+        a = self.a
+        a.select_material("cardboard")
+        dialog_errors = []
+        def enter_grid():
+            try:
+                dialog = next(w for w in self.root.winfo_children() if isinstance(w, TestGridDialog))
+                for key, value in (("powers", "5, 10, 15, 20"), ("speeds", "6000"),
+                                   ("patch", "8"), ("gap", "4")):
+                    dialog.v[key].set(value)
+                dialog._ok()
+            except Exception as exc:
+                dialog_errors.append(exc)
+        self.root.after(70, enter_grid)
+        a.test_grid()
+        self.assertFalse(dialog_errors)
+        a.set_piece("custom")
+        a.pw_var.set("55.5625")
+        a.ph_var.set("55.5625")
+        a.shape_var.set("rect")
+        a.origin_var.set("center")
+        for v in a.margin_vars:
+            v.set("0")
+        a._piece_edited()
+        self.pump()
+        self.compile()
+
+        def until(predicate):
+            end = time.monotonic() + 15
+            while time.monotonic() < end:
+                self.root.update()
+                if predicate():
+                    return
+                time.sleep(.01)
+            self.fail(str(a.perim_lbl.cget("text")))
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        with patch.object(position_memory, "memory_path", return_value=self.path/"demo-recovery.json"), \
+                patch("lps.app_laser.DEMO_STATE", self.path/"demo-state.json"), \
+                patch("lps.app_laser.messagebox.askokcancel", return_value=True), \
+                patch("lps.app_laser.messagebox.askyesno", return_value=True):
+            a.goto(4)
+            a.connect()
+            try:
+                until(lambda: a.connected and a.last_status)
+                a.set_origin()
+                until(lambda: a.origin_set and a.last_status.idle_off)
+                control = next(w for w in descendants(self.root) if w.winfo_class() == "TButton"
+                               and w.cget("text").startswith("Image perimeter"))
+                with patch.object(a, "save_current_job", side_effect=FileNotFoundError("missing source")):
+                    control.invoke()
+                    self.assertFalse(a.perim_running)
+                    self.assertIn("missing source", a.perim_lbl.cget("text"))
+                    self.assertNotIn("image", a.completed_checks)
+                control.invoke()
+                self.assertTrue(a.perim_running)
+                until(lambda: not a.perim_running)
+                self.assertIn("finished", a.perim_lbl.cget("text"))
+                self.assertIn("image", a.completed_checks)
+                self.assertAlmostEqual(a.last_status.wpos[0], 0, places=2)
+                self.assertAlmostEqual(a.last_status.wpos[1], 0, places=2)
+                self.assertTrue(a.last_status.idle_off)
+                self.assertEqual(jobs.read_json(a.saved[a.gen] / "job.json")["source_provenance"],
+                                 {"generated": "Studio test grid"})
+                with patch("lps.machine.trace_outline", side_effect=machine.ControllerError("status query failed")):
+                    control.invoke()
+                    until(lambda: not a.perim_running)
+                    self.assertIn("status query failed", a.perim_lbl.cget("text"))
+                    self.assertNotIn("image", a.completed_checks)
+                a.disconnect(wait=True)
+                until(lambda: not a.connected and not a.worker)
+                a.connect()
+                until(lambda: a.connected and a.last_status)
+                self.assertFalse(a.origin_set)
+            finally:
+                a.disconnect(wait=True)
+
+    def test_unrelated_interruption_requires_explicit_history_selection(self):
+        a = self.a
+        saved = self.path / "jobs" / "archived-interrupted-fixture"
+        saved.mkdir(parents=True)
+        state = dict(phase="fault", job="Earlier roster", pid=102, message="Alarm",
+                     resume=dict(start_index=311, start_pass=0, expected_start=[5.25, 10.75]))
+        jobs.write_json(saved / "state.json", state)
+        jobs.write_json(saved / "job.json", {"name": "Earlier roster"})
+        a.goto(1)
+        a._poll_runner()
+        self.assertIsNone(a.active_folder)
+        self.assertEqual(a.nb.index("current"), 1)
+        self.assertFalse(a.btn_recover.winfo_manager())
+        with patch.object(jobs, "active_runner", return_value={"job": str(saved), "pid": 102}):
+            jobs.write_json(saved / "state.json", dict(state, phase="running"))
+            a._poll_runner()
+            self.assertEqual(a.active_folder, saved)
+            self.assertIn("Earlier roster", a.run_title.cget("text"))
+        jobs.write_json(saved / "state.json", state)
+        a._poll_runner()
+        self.assertIsNone(a.active_folder)
+        self.assertEqual(a.nb.index("current"), 1)
+        a.open_run_history()
+        history = a._run_history
+        history.interruptions.set(True)
+        history.reload()
+        self.assertEqual(history.selected(), saved)
+        history.review_recovery()
+        win = a._recovery_dialog
+        self.assertEqual(win.point, (5.25, 10.75))
+        self.assertIsNone(a.active_folder)
+        self.assertTrue(win.go.instate(["disabled"]))
+        jobs.write_json(saved / "state.json", dict(state, resume=dict(state["resume"], start_index=312)))
+        with patch("lps.dialogs.messagebox.showinfo") as warned:
+            self.assertFalse(win.record_available())
+            warned.assert_called_once()
+        win.close()
+        history.destroy()
+        a.owned_run_folder = saved
+        a._poll_runner()
+        self.assertEqual(a.active_folder, saved)
+        self.assertTrue(a.btn_recover.winfo_manager())
+
+    def test_recovery_decline_or_different_point_cannot_rezero_an_aligned_job(self):
+        a = self.a
+        state = dict(phase="fault", port="COM4", demo=True, resume=dict(expected_start=[4., 8.]))
+        jobs.write_json(self.folder / "state.json", state)
+        win = RecoveryDialog(a, self.folder, state)
+        a.worker = SimpleNamespace(port="COM4", demo=True, busy=False, tasks=__import__("queue").Queue())
+        a.connected = a.origin_set = True
+        a.last_status = SimpleNamespace(wpos=(0., 0.), state="Idle", idle_off=True, at=time.monotonic())
+        try:
+            with patch("lps.dialogs.messagebox.showinfo") as warning:
+                win.declare()
+                self.assertEqual(warning.call_args.args[0], "Job zero is already set")
+            self.assertFalse(win.declared)
+            a.last_status.wpos = (4., 8.)
+            with patch("lps.dialogs.messagebox.askyesno", return_value=False):
+                win.declare()
+            self.assertFalse(win.declared)
+            self.assertEqual(a.recovery_context(self.folder)["job_folder"], str(self.folder))
+            with patch("lps.dialogs.messagebox.askyesno", return_value=True):
+                win.declare()
+            self.assertTrue(win.declared)
+            self.assertTrue(a.origin_set)
+        finally:
+            a.worker = None
+            a.connected = False
+            win.close()
 
     def test_recovery_shows_why_resume_is_blocked_and_keeps_button_in_footer(self):
         a = self.a
@@ -895,6 +1304,22 @@ class PictureJobUI(unittest.TestCase):
         a.clear_pair()
         self.assertEqual(a.pair_blocker(recheck=True), "")
         self.assertFalse(a.connected)
+
+    def test_sample_sizes_and_recipe_use_only_saved_evidence(self):
+        doc = {"piece": {"w": 52, "h": 52}, "geometry": {"usable_rect": [-24.55, -24.55, 24.55, 24.55]},
+               "picture_bbox": [-24.525, -24.525, 24.525, 24.525], "burn_bbox": [-22.575, -22, 22.575, 22]}
+        summary = sample_library.saved_dimensions(doc)
+        for expected in ("52.00 × 52.00", "49.10 × 49.10", "49.05 × 49.05", "45.15 × 44.00"):
+            self.assertIn(expected, summary)
+        self.assertEqual(sample_library.saved_dimensions({}).count("Unknown"), 4)
+        fixed = dict(doc, material={"name": "Rose brass 80% at 140"}, placement={"fit": "whole"},
+                     passes=[{"kind":"rows"}])
+        self.assertIn("Individual pass files", sample_library.saved_recipe(fixed, self.path))
+        complete = jobs.read_json(self.folder / "job.json")
+        complete["material"]["name"] = "Unrelated preset name at 140"
+        self.assertIn("50% at 3500", sample_library.saved_recipe(complete, self.folder))
+        del complete["material"]["power"]
+        self.assertIn("unknown", sample_library.saved_recipe(complete, self.folder))
 
     def test_run_history_keeps_prepared_and_latest_physical_attempt_distinct(self):
         a = self.a

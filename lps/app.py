@@ -86,6 +86,8 @@ class App(PlaceMixin, LaserMixin):
             self.demo.set(True)
         if args.picture:
             self.root.after(200, lambda: self.open_picture(args.picture))
+        if getattr(args, "samples", False):
+            self.root.after(200, self.open_sample_library)
         if args.perimeter is not None:
             self.root.after(250, lambda: self.perimeter_mode(args.perimeter or None))
         if getattr(args, 'job', None):
@@ -181,11 +183,12 @@ class App(PlaceMixin, LaserMixin):
         ttk.Button(f, text="Open picture...", style="Big.TButton", command=self.open_picture).pack(anchor="w")
         ttk.Button(f, text="Replace picture and keep settings and layout...",
                    command=lambda: self.open_picture(keep_layout=True)).pack(anchor="w", pady=(6, 0))
-        ttk.Button(f, text="Open saved Studio picture job...", command=self.open_saved_job).pack(anchor="w", pady=(6, 0))
+        ttk.Button(f, text="Open saved Studio job...", command=lambda: self.open_sample_library(saved_only=True)).pack(anchor="w", pady=(6, 0))
         ttk.Button(f, text="Samples & Jobs...", command=self.open_sample_library).pack(anchor="w", pady=(6, 0))
         wrap_label(f, "To repeat a sample's settings, choose a Saved job. An Image input uses the current "
                       "material. A Reference opens in your photo viewer.",
                    style="Small.TLabel").pack(anchor="w", pady=(2, 0))
+        ttk.Button(f, text="History and interrupted jobs...", command=self.open_run_history).pack(anchor="w", pady=(6, 0))
         self.pic_info = wrap_label(f, "No picture yet.")
         ttk.Button(f, text="Flush tin jig…", command=self.open_tin_jig).pack(anchor="w", pady=(6, 0))
         self.pic_info.pack(anchor="w", pady=(8, 4))
@@ -214,14 +217,15 @@ class App(PlaceMixin, LaserMixin):
         else:
             window.lift()
 
-    def open_sample_library(self):
+    def open_sample_library(self, saved_only=False):
         browser = getattr(self, "_sample_library", None)
         if browser is not None and browser.winfo_exists():
+            browser.saved_only.set(saved_only)
             browser.reload()
             browser.lift()
             browser.focus_set()
         else:
-            self._sample_library = SampleLibrary(self)
+            self._sample_library = SampleLibrary(self, saved_only=saved_only)
 
     def _picture_job_in_use(self):
         return bool(jobs.active_runner() or self.perim_running or (self.worker and
@@ -230,6 +234,16 @@ class App(PlaceMixin, LaserMixin):
     def _picker_folder(self, kind):
         default = jobs.JOBS_DIR if kind == "job" else Path.home() / "Pictures"
         configured = self.settings.get(f"last_{kind}_folder")
+        if kind == "job":
+            candidates = [Path(configured)] if configured else []
+            for path in candidates:
+                if path.is_dir() and ((path / "job.json").is_file() or any(path.glob("*.lpsjob"))):
+                    return str(path)
+                # Remember a deliberately selected location even when its package was moved.
+                if path.is_dir() and any(Path(item).parent == path for item in self.settings.get("recent_editable_jobs") or []):
+                    return str(path)
+            default.mkdir(parents=True, exist_ok=True)
+            return str(default)
         return next((str(p) for p in (Path(configured) if configured else default, default, Path.home())
                      if p.is_dir()), str(Path.home()))
 
@@ -308,6 +322,7 @@ class App(PlaceMixin, LaserMixin):
             self.piece_user_set = True
         self.rotate, self.mirror = 0, False
         self.grid_spec = None
+        self._show_material()
         self.gfile = None
         self._apply_orientation(use_picture_defaults=not keep_layout)
         self.show_saved_size()
@@ -376,17 +391,25 @@ class App(PlaceMixin, LaserMixin):
         if self._picture_job_in_use():
             self.say('Finish the active operation before loading another picture job.', 'warn')
             return False
-        path = path or filedialog.askopenfilename(title='Open saved Studio picture job',
+        path = path or filedialog.askopenfilename(title='Open saved Studio job',
                                                    initialdir=self._picker_folder("job"),
                                                    filetypes=[('Studio job', 'job.json *.lpsjob')])
         if not path:
             return False
-        from . import picture_jobs
+        from . import picture_jobs, swatch_strip
         opened = Path(path)
         try:
             if opened.suffix.lower() == ".lpsjob":
                 path = job_package.import_job(opened)
-            raw, picture, job, report, look, placement, provenance = picture_jobs.read(path)
+            folder = Path(path)
+            saved = jobs.read_json(folder / "job.json" if folder.is_dir() else folder, {}) or {}
+            grid = saved.get("grid")
+            if grid:
+                from . import grid_jobs
+                loaded = grid_jobs.read(folder, saved)
+            else:
+                loaded = picture_jobs.read(folder)
+            raw, picture, job, report, look, placement, provenance = loaded
         except Exception as exc:
             messagebox.showerror('Cannot open editable job', str(exc))
             return False
@@ -413,7 +436,9 @@ class App(PlaceMixin, LaserMixin):
             self._pair = None
             self._pair_review_required = provenance.get('pair_check_required', False)
             self.image_border.set(provenance.get("image_perimeter_border_mm", ""))
-            self.grid_spec = self.gfile = None
+            self.grid_spec = copy.deepcopy(grid)
+            self._show_material()
+            self.gfile = None
             self.piece = copy.deepcopy(job.piece)
             self.piece_key = presets.matching_piece_key(self.piece) or 'custom'
             self.piece_user_set = True
@@ -446,6 +471,15 @@ class App(PlaceMixin, LaserMixin):
                 ('\nThis older job treated transparency as white. Open its original picture for an unpowered transparent background.'
                  if provenance.get('legacy_alpha') else '') +
                 ('\nLegacy material defaults used: ' + ', '.join(provenance['defaults_used']) if provenance['defaults_used'] else ''))
+            if grid:
+                self._repeat_reference = None
+                self.pic_info.configure(text=f"Editable material test grid: {job.name}\n"
+                                       f"Power columns (%): {grid['powers']}    "
+                                       f"Speed rows (mm/min): {grid['speeds']}\nRow spacing: {job.material.pitch:g} mm")
+                if grid.get("kind") == "notched-strip":
+                    self.preview.view.set("map")
+                    self.pic_info.configure(text="Editable notched swatch strip. " + swatch_strip.description(grid))
+                self.look_mode.configure(text="Test grid settings define these patches.")
         finally:
             self._loading = False
         self.preview.set_job(job)
@@ -453,7 +487,8 @@ class App(PlaceMixin, LaserMixin):
         self.update_check_panel()
         self.refresh_laser_page()
         self.say('Pocket loaded at the existing jig zero. Verify its placement.'
-                 if keep_jig_zero else 'Editable job loaded and verified. Picture controls are live; establish job zero for this setup.', 'ok')
+                 if keep_jig_zero else 'Test grid loaded and verified. Material and Size are available.' if grid
+                 else 'Editable job loaded and verified. Picture controls are live; establish job zero for this setup.', 'ok')
         self._remember_picker_folder("job", opened, Path(path) if Path(path).is_file() else None)
         return True
 
@@ -631,7 +666,7 @@ class App(PlaceMixin, LaserMixin):
         ttk.Button(row, text="Save as my preset...", command=self.save_preset).pack(side="left")
         self.del_btn = ttk.Button(row, text="Delete my preset", command=self.delete_preset)
         self.del_btn.pack(side="left", padx=6)
-        ttk.Button(f, text="Make a test grid for a new material...", command=self.test_grid).pack(anchor="w",
+        ttk.Button(f, text="Make or edit a material test grid...", command=self.test_grid).pack(anchor="w",
                                                                                                pady=(10, 0))
         ttk.Button(f, text="Wide-range lid ladder (2 in circle)...", command=self.lid_ladder).pack(anchor="w",
                                                                                                 pady=(6, 0))
@@ -809,6 +844,10 @@ class App(PlaceMixin, LaserMixin):
                   if known else "Saved settings · no matching material preset")
         self.active_recipe.configure(text=f"{source}\nIn use: {active['Power']} at {m.feed:g} mm/min · "
                                           f"{m.pitch:g} mm rows · {active['Style']} · {m.look} surface")
+        if self.grid_spec and self.grid_spec.get("kind") == "notched-strip":
+            from .swatch_strip import description
+            self.active_recipe.configure(text=f"{source} · {active['Style']} · {m.look} preview backing\n" +
+                                         description(self.grid_spec) + " Edit these values in the material test grid.")
         self.m_name.configure(text=base.name if known else m.name)
         if adjusted and known:
             self.review_base.pack(anchor="w", after=self.preset_list, pady=3)
@@ -852,6 +891,17 @@ class App(PlaceMixin, LaserMixin):
             self.energy_lbl.configure(
                 text="Nominal exposure per line matches the reference (power × pass count / speed)." if abs(r - 1) < 0.005 else
                 f"Nominal exposure per line: {r:.2f}x the reference (power × pass count / speed).")
+        strip = self.grid_spec and self.grid_spec.get("kind") == "notched-strip"
+        if strip:
+            self.m_settings.configure(text="Per-swatch settings. Edit the material test grid below. "
+                                            "Check lists every patch in print order.")
+            self.m_technical.configure(text="The strip uses each patch's power, speed and row spacing. "
+                                            "The selected style and laser-off travel settings apply to the whole strip.")
+            self.energy_lbl.configure(text="Exposure varies by patch. Compare the finished marks on the material.")
+            self.m_summary.configure(text="The preset supplies the preview backing and shared settings. "
+                                          "Its single power, speed and spacing are inactive.")
+            self.sample_strip.pack_forget()
+            self.m_notes.configure(text="")
         vals = dict(feed=m.feed, power=m.power / 10, power_min=m.power_min / 10, tp1=m.tone_power[0] / 10,
                     tp2=m.tone_power[1] / 10, tp3=m.tone_power[2] / 10, pitch=m.pitch, passes=m.passes,
                     interlace=m.interlace, halftone_cell=m.halftone_cell, runup=m.runup)
@@ -860,6 +910,8 @@ class App(PlaceMixin, LaserMixin):
             relevant = {"power": m.style not in ("layers",), "power_min": m.style == "grayscale",
                         "tp1": m.style == "layers", "tp2": m.style == "layers", "tp3": m.style == "layers",
                         "halftone_cell": m.style == "halftone", "passes": m.style != "layers"}.get(k, True)
+            if strip and k in ("power", "feed", "pitch"):
+                relevant = False
             sp.state(["!disabled"] if relevant else ["disabled"])
         self._accepted_advanced = {key: var.get() for key, (var, _) in self.adv_vars.items()}
         self.rule_var.set(self.rule_box["values"][1 if tuple(m.layer_rule) == ((1, 0), (2, 1), (3, 2)) else 0])
@@ -1008,17 +1060,24 @@ class App(PlaceMixin, LaserMixin):
         self.select_material(self.materials[0].key)
 
     def test_grid(self):
-        d = TestGridDialog(self.root, self.mat).result
+        d = TestGridDialog(self.root, self.mat, self.grid_spec).result
         if not d:
             return
         self._before_exact = self._opened_placement = None
         self._repeat_reference = None
+        editing = self.grid_spec is not None and self.grid_spec.get("kind") == d.get("kind")
         self.grid_spec = d
+        self._show_material()
         self.image_border.set("")
         self._pair = None
         self._pair_review_required = False
         self.picture_path = Path("test-grid.png")
-        self.dx = self.dy = 0.0
+        if not editing:
+            self.fit_var.set("whole")
+            self.art_w = None
+            if d.get("kind") == "notched-strip":
+                self.preview.view.set("map")
+            self.dx = self.dy = 0.0
         self.pic_info.configure(text="Test grid (no picture)")
         self.changed()
         self.goto(2)
@@ -1165,6 +1224,9 @@ class App(PlaceMixin, LaserMixin):
                                                   avoid=grid.get("avoid", ()),
                                                   done_rows={int(k): v for k, v in grid.get("done_rows", {}).items()},
                                                   order=grid.get("order", "fast"), mark=grid.get("mark", True))
+                elif grid and grid.get("kind") == "notched-strip":
+                    from . import swatch_strip
+                    job = swatch_strip.build(mat, placement, grid, name)
                 elif grid:
                     job = planner.build_test_grid(mat, placement, grid["powers"], grid["speeds"], grid["patch"],
                                                   grid["gap"], grid["content"], name=name)
@@ -1337,6 +1399,7 @@ def main(argv=None):
     ap.add_argument('--connect', metavar='PORT', help='explicitly connect after a saved picture job loads; no motion or print')
     ap.add_argument('--startup-report', metavar='JSON', help='write a local loading/connection diagnostic for --job')
     ap.add_argument("--perimeter", nargs="?", const="", default=None, help="open the perimeter check (optional .nc)")
+    ap.add_argument("--samples", action="store_true", help="open the Samples and Jobs library")
     ap.add_argument("--demo", action="store_true", help="simulated laser")
     args = ap.parse_args(argv)
     if args.job and (args.picture or args.perimeter is not None):

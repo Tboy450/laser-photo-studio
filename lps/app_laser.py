@@ -16,6 +16,7 @@ from . import gcodeinfo, imaging, jobs, machine, outlines, picture_jobs, planner
 from .dialogs import RecoveryDialog, StartDialog
 from .presets import DATA_DIR
 from .preview import fmt_dur
+from .run_history import print_dates
 from .ui_common import COLORS, ToolTip, link, moves_note, wrap_label
 from .worker import MachineWorker
 
@@ -66,9 +67,11 @@ class LaserMixin:
         self.dot_on = False
         self.perim_running = False
         self.active_folder = None
+        self.owned_run_folder = None
         self.run_state = None
         self._run_sample = None
         self._recovery_dialog = None
+        self._edit_stop_folder = None
         self.photo_seen = set()
         self.photo_baseline = 0.0
         self.port_var = tk.StringVar(value=self.settings["port"])
@@ -258,15 +261,18 @@ class LaserMixin:
         self.laser_lbl.pack(anchor="w")
         self.timer_lbl = ttk.Label(m, text="", font=("Consolas", 11))
         self.timer_lbl.pack(anchor="w", pady=(4, 0))
+        self.print_dates_lbl = wrap_label(m, "", style="Muted.TLabel")
+        self.print_dates_lbl.pack(anchor="w")
         self.run_lbl = wrap_label(m, "", style="Muted.TLabel")
         self.run_lbl.pack(anchor="w", pady=(4, 0))
         cr = ttk.Frame(m)
         cr.pack(fill="x", pady=(6, 0))
         self.btn_pause = ttk.Button(cr, text="Pause", command=lambda: self.control("pause"))
-        self.btn_resume = ttk.Button(cr, text="Resume", command=lambda: self.control("resume"))
+        self.btn_resume = ttk.Button(cr, text="Resume", command=self.resume_run)
         self.btn_stop = ttk.Button(cr, text="Stop after this row", command=lambda: self.control("stop"))
         for b in (self.btn_pause, self.btn_resume, self.btn_stop):
             b.pack(side="left", padx=(0, 4))
+        self.btn_edit_rows = ttk.Button(m, text="Edit remaining rows…", command=self.edit_paused_rows)
         self.btn_estop = tk.Button(m, text="EMERGENCY STOP", bg="#b91c1c", fg="white", activebackground="#7f1d1d",
                                    font=("Segoe UI", 11, "bold"), relief="flat", padx=12, pady=4,
                                    command=lambda: self.control("estop"))
@@ -282,17 +288,11 @@ class LaserMixin:
         ttk.Button(pb, text="Open photos folder", command=self.open_photos).pack(side="left", padx=6)
         self.btn_recover = ttk.Button(m, text="Resume the job...", style="Big.TButton", command=self.open_recovery)
         ttk.Button(m, text="Open job folder", command=self.open_job_folder).pack(anchor="w", pady=(6, 0))
-        ttk.Button(m, text="Run history...", command=self.open_run_history).pack(anchor="w", pady=(4, 0))
+        ttk.Button(m, text="History and interrupted jobs...", command=self.open_run_history).pack(anchor="w", pady=(4, 0))
         link(m, "If the USB drops out", lambda: self.open_help("USB dropouts")).pack(anchor="w", pady=(6, 0))
 
     def start_laser_loops(self):
-        if not jobs.active_runner():
-            for folder in jobs.latest_jobs(None):
-                st = jobs.read_json(folder / "state.json")
-                if st and st.get("phase") in ("dropout", "fault", "stopped", "estop") and st.get("resume"):
-                    self.active_folder = folder
-                    self.say(f"Unfinished job: {st.get('job')}. Open Resume in step 5 to review it.", "warn")
-                    break
+        self.reset_run_display()
         self.root.after(300, self._poll_runner)
         self.root.after(3000, self._scan_photos)
         self.root.after(100, self._tick_timer)
@@ -302,7 +302,9 @@ class LaserMixin:
         """Print timer, redrawn every 0.1 s from the job's own start times (state.json). The exact ms figures for
         every pass are in the job folder's timing.json; every status report is in status-trace.csv."""
         try:
-            self.timer_lbl.configure(text=timer_text((self.run_state or {}).get("timer"), time.time()))
+            timer = (self.run_state or {}).get("timer") or {}
+            self.timer_lbl.configure(text=timer_text(timer, time.time()))
+            self.print_dates_lbl.configure(text=print_dates(timer.get("print_clock")))
             self._follow_run_head()
         finally:
             self.root.after(100, self._tick_timer)
@@ -756,7 +758,8 @@ class LaserMixin:
             elif name == "perimeter":
                 self.perim_running = False
                 mode, key = self.active_check
-                valid = key == self.check_key(mode)
+                self.active_check = None
+                valid = self.origin_set and key == self.check_key(mode)
                 if valid:
                     self.completed_checks[mode] = key
                 self.perim_lbl.configure(text=f"{CHECK_LABELS[mode]} finished. Head is back at job zero."
@@ -773,6 +776,7 @@ class LaserMixin:
             name, msg = ev[1], ev[2]
             if name == "perimeter":
                 self.perim_running = False
+                self.active_check = None
                 self.perim_lbl.configure(text=f"Check stopped. {msg}")
                 self.preview.refresh()
             else:
@@ -783,7 +787,7 @@ class LaserMixin:
                 messagebox.showwarning("Laser", msg)
         elif kind == "perim":
             _, i, n, _, what = ev
-            if self.worker is not None and self.worker.cancel.is_set():
+            if self.active_check is None or self.worker is not None and self.worker.cancel.is_set():
                 return
             mode, _ = self.active_check
             action = {"tracing": f"{i:,}/{n:,} moves sent", "returning": "returning to job zero",
@@ -815,6 +819,7 @@ class LaserMixin:
             if self.perim_running:
                 self.perim_lbl.configure(text="Check ended when the laser disconnected.")
             self.perim_running = False
+            self.active_check = None
             self.completed_checks.clear()
             self.observed_dot = None
             self.btn_dot.configure(text="Dot on (1%)")
@@ -1054,8 +1059,9 @@ class LaserMixin:
         fill, outline = gcodeinfo.describe_fill(info)
         self.gfile_lbl.configure(text=f"{info['name']}: burns X {b[0]:.2f}..{b[2]:.2f}, Y {b[1]:.2f}..{b[3]:.2f} mm, "
                                       f"max power S{info['max_s']:g}.{warn}\n{fill}\n"
-                                      + ("Actual engraving outlines are available." if info.get('trace_paths') is not None else
-                                         "This older/external file has no reconstructable engraving outline; open its source picture.")
+                                      + ("Image perimeter is available from the powered moves." if info.get("alignment_paths")
+                                         else "No closed image perimeter could be verified.")
+                                      + (" Individual sticker outlines are available." if info.get("trace_paths") else "")
                                       + f" Lower-left: X {frame[0]:.3f}, Y {frame[1]:.3f} from start 0,0.",
                                  foreground=COLORS["warn"] if outline else COLORS["ink"])
         self.preview.refresh()
@@ -1102,7 +1108,7 @@ class LaserMixin:
         key = (id(self.job), self.gen, self.image_border.get().strip(), id(self._pair))
         if key != self._edge_feedback_key:
             paths, guide = self.image_guide()
-            detail, warning = outlines.image_edge_feedback(self.job, paths)
+            detail, warning = outlines.image_edge_feedback(self.job, paths, circle_guide=guide.startswith("One circle,"))
             self._edge_feedback = (" ".join(filter(None, (guide, detail))), warning or not paths)
             self._edge_feedback_key = key
         return self._edge_feedback
@@ -1113,19 +1119,17 @@ class LaserMixin:
 
     def image_guide(self):
         if self.gfile:
-            bounds = self.gfile.get("picture_bbox") if self.gfile.get("linear_xy") else None
-            return ([outlines.box_path(bounds)], "One lap around the file's picture box.") if bounds else ([], "No image dimensions in this file.")
+            paths = self.gfile.get("alignment_paths") if self.gfile.get("linear_xy") else None
+            return (paths, "One alignment lap around the file's printed artwork.") if paths else (
+                [], "No closed artwork perimeter could be verified from this file.")
         if not self.verified_layout():
             return [], "Wait for Step 4 to verify the image."
-        piece, g = self.job.piece, self.job.geom
-        if piece.get("outline"):
-            return [planner.outline_path(piece, g.piece_rect[:2])], "One lap around the shaped piece."
-        if piece.get("shape") == "circle":
+        if self.job.piece.get("shape") == "circle":
             partner = self._pair[2] if self._pair else None
             if partner and picture_jobs.registration_conflicts(self.job, partner):
                 return [], "The paired layouts differ. Match them in Check before using the shared circle."
             return outlines.circular_image_guide(self.job, self.image_border.get(), partner)
-        return [outlines.box_path(self.picture_box())], "One lap around the placed image rectangle."
+        return outlines.printed_image_guide(self.job)
 
     def check_paths(self, mode):
         if self.gfile and not self.gfile.get("linear_xy"):
@@ -1208,24 +1212,31 @@ class LaserMixin:
                 self.status_stale() or not self.last_status or self.last_status.state != "Idle" or jobs.active_runner()):
             self.say("Placement or connection changed. Choose the check again.", "warn")
             return
-        self.perim_running = True
-        if self.verified_layout():
-            self.save_current_job(quiet=True)
-        self.worker.context = self.setup_context()
         self.completed_checks.pop(mode, None)
-        self.active_check = (mode, key)
-        self.perim_lbl.configure(text=f"Starting {CHECK_LABELS[mode].lower()}...")
+        try:
+            if self.verified_layout() and self.save_current_job(quiet=True) is None:
+                raise ValueError("The checked job could not be saved.")
+            worker = self.worker
+            worker.context = self.setup_context()
+            feed = int(self.settings.get("perimeter_feed", 1500))
+            moves = verify.trace_moves(self.job) if replay else None
+            count = 1 + sum(sum(1 for c in p.commands if c.startswith("G1 ")) for p in self.job.passes) if replay else 0
+            self.active_check = (mode, key)
+            self.perim_running = True
+            worker.submit("perimeter", machine.trace_outline, paths, feed, cancel=worker.cancel,
+                          shutdown=worker.quit, progress=worker.trace_progress,
+                          status=lambda st: self.events.put(("status", st)),
+                          illuminate=mode in ("travel_lit", "image", "sticker"), moves=moves, move_count=count,
+                          live_trace=mode == "burn")
+        except Exception as exc:
+            self.perim_running = False
+            self.active_check = None
+            message = f"{CHECK_LABELS[mode]} could not start. {exc}"
+            self.perim_lbl.configure(text=message)
+            self.say(message, "bad")
+        else:
+            self.perim_lbl.configure(text=f"Starting {CHECK_LABELS[mode].lower()}...")
         self.refresh_laser_page()
-        feed = int(self.settings.get("perimeter_feed", 1500))
-        events = self.events
-        moves = verify.trace_moves(self.job) if replay else None
-        count = 1 + sum(sum(1 for c in p.commands if c.startswith("G1 ")) for p in self.job.passes) if replay else 0
-        self.worker.submit("perimeter", machine.trace_outline, paths, feed, cancel=self.worker.cancel,
-                           shutdown=self.worker.quit,
-                           progress=self.worker.trace_progress,
-                           status=lambda st: events.put(("status", st)),
-                           illuminate=mode in ("travel_lit", "image", "sticker"), moves=moves, move_count=count,
-                           live_trace=mode == "burn")
 
     def stop_perimeter(self):
         if self.worker is not None and self.perim_running:
@@ -1301,26 +1312,19 @@ class LaserMixin:
         if jobs.active_runner():
             messagebox.showerror("Busy", "Another job is already running.")
             return
-        spec = dict(spec)
+        spec = dict(spec, continuation=not fresh_context)
         spec.update(port=self.worker.port if self.worker else self.settings["port"],
                     baud=self.worker.baud if self.worker else int(self.settings["baud"]),
                     demo=self.worker.demo if self.worker else bool(self.demo.get()))
         spec["position_memory_path"] = str(position_memory.memory_path(spec["port"], spec["demo"]))
-        if fresh_context:
-            context = self.setup_context()
-        else:
-            previous = jobs.read_json(Path(folder) / "run.json", {}) or {}
-            recorded = jobs.read_json(Path(folder) / "state.json", {}) or {}
-            context = previous.get("setup_context") or (recorded.get("position_record") or {}).get("context") or {}
-            if context.get("job_folder") and Path(context["job_folder"]).resolve() != Path(folder).resolve():
-                context = {}
+        context = self.setup_context() if fresh_context else self.recovery_context(folder)
         spec["setup_context"] = dict(context, job_folder=str(folder))
         if self.worker is not None:
             self.disconnect(wait=True)
         if spec["demo"]:
             spec["demo_state"] = jobs.read_json(DEMO_STATE, {}) or {}
         pid = jobs.launch_runner(Path(folder), spec)
-        self.active_folder = Path(folder)
+        self.active_folder = self.owned_run_folder = Path(folder)
         self.run_state = None
         self._run_sample = None
         self.photo_baseline = time.time()
@@ -1328,8 +1332,26 @@ class LaserMixin:
         self.goto(4)
         self.say(f"Job started (background process {pid}). You can close this window; it keeps running.", "ok")
 
+    def resume_run(self):
+        if (self.run_state or {}).get("phase") == "stopped":
+            self.open_recovery()
+        else:
+            self.control("resume")
+
+    def edit_paused_rows(self):
+        if self.active_folder != self.owned_run_folder or (self.run_state or {}).get("phase") not in ("running", "paused"):
+            return
+        if messagebox.askokcancel("Finish buffered rows",
+                "The controller will finish the rows already in its buffer at the current settings, "
+                "then stop with the beam off and open the remaining-row settings. This can stop within a cooling sweep.",
+                parent=self.root):
+            self._edit_stop_folder = self.active_folder
+            self.control("stop")
+
     def control(self, cmd):
-        if self.active_folder is None:
+        live = jobs.active_runner()
+        if not live or self.active_folder != Path(live["job"]):
+            self.say("The selected run is no longer active. Check History for an interrupted job.", "warn")
             return
         try:
             jobs.send_control(self.active_folder, cmd)
@@ -1343,16 +1365,30 @@ class LaserMixin:
     def _poll_runner(self):
         try:
             info = jobs.active_runner()
-            if info and (self.active_folder is None or Path(info["job"]) != self.active_folder):
-                self.active_folder = Path(info["job"])
-                self._run_sample = None
-            if self.active_folder is not None:
-                st = jobs.read_json(self.active_folder / "state.json")
+            folder = Path(info["job"]) if info else self.owned_run_folder
+            if folder != self.active_folder:
+                self.active_folder = folder
+                self.run_state = self._run_sample = None
+                self.reset_run_display()
+            if folder is not None:
+                st = jobs.read_json(folder / "state.json")
                 if st and (not info or st.get("pid") == info.get("pid")):
                     self._show_run(st, bool(info))
         finally:
             self.preview.draw_head()
             self.root.after(500, self._poll_runner)
+
+    def reset_run_display(self):
+        self.run_title.configure(text="No job running in this window.")
+        self.run_bar.configure(value=0)
+        self.run_lbl.configure(text="To continue an earlier run, open History and interrupted jobs.")
+        self.photo_box.pack_forget()
+        self.btn_recover.pack_forget()
+        self.btn_edit_rows.pack_forget()
+        for button in (self.btn_pause, self.btn_resume, self.btn_stop, self.btn_continue):
+            button.state(["disabled"])
+        self.btn_estop.configure(state="disabled")
+        self.refresh_laser_page()
 
     def _show_run(self, st, alive):
         prev = (self.run_state or {}).get("phase")
@@ -1387,9 +1423,21 @@ class LaserMixin:
                              ('dwell_s', 'dwell'), ('overhead_s', 'overhead'))))
         if st.get("wpos") and ph not in LIVE:
             bits.append(f"last reported head X {st['wpos'][0]:.1f} Y {st['wpos'][1]:.1f}")
+        if st.get("effective_recipe"):
+            from .row_recipe import summary
+            bits.append("Remaining rows: " + summary(st["effective_recipe"]))
+        if ph == "stopped" and (st.get("resume") or {}).get("row_checkpoint"):
+            bits.append("Choose Resume to review power, speed and travel for the remaining rows.")
+        if (alive and self.active_folder == self.owned_run_folder and
+                ph in ("running", "paused") and st.get("can_edit_rows")):
+            self.btn_edit_rows.configure(text="Edit remaining rows…" if ph == "paused" else "Pause after row and edit…")
+            self.btn_edit_rows.pack(anchor="w", before=self.btn_estop, pady=3)
+        else:
+            self.btn_edit_rows.pack_forget()
         self.run_lbl.configure(text="  |  ".join(bits) + "\n" + st.get("message", ""))
         self._refresh_run_beam()
-        for b, ok in ((self.btn_pause, alive and ph == "running"), (self.btn_resume, alive and ph == "paused"),
+        for b, ok in ((self.btn_pause, alive and ph == "running"), (self.btn_resume, (alive and ph == "paused") or
+                       (not alive and ph == "stopped" and bool(st.get("resume")))),
                       (self.btn_stop, alive and ph in ("running", "paused", "waiting_photo"))):
             b.state(["!disabled"] if ok else ["disabled"])
         self.btn_estop.configure(state="normal" if alive else "disabled")
@@ -1406,21 +1454,47 @@ class LaserMixin:
             self.btn_recover.pack(anchor="w", pady=(8, 0))
         else:
             self.btn_recover.pack_forget()
-        if ph != prev and ph in ("dropout", "fault"):
+        if self._edit_stop_folder and not alive:
+            requested = self._edit_stop_folder
+            self._edit_stop_folder = None
+            if requested == self.owned_run_folder == self.active_folder and ph == "stopped" and st.get("resume"):
+                self.open_recovery(requested)
+        if (not alive and self.active_folder == self.owned_run_folder and
+                ph != prev and ph in ("dropout", "fault")):
             self.say(st.get("message", ""), "bad")
-            self.goto(4)
         if ph != prev and ph == "complete":
             self.say("Job finished. Laser off, head parked at the start point.", "ok")
         self.preview.draw_head()
         self.refresh_laser_page()
 
-    def open_recovery(self):
-        if self.active_folder is None or not self.run_state or not self.run_state.get("resume"):
+    def recovery_context(self, folder):
+        folder = Path(folder)
+        previous = jobs.read_json(folder / "run.json", {}) or {}
+        recorded = jobs.read_json(folder / "state.json", {}) or {}
+        context = previous.get("setup_context") or (recorded.get("position_record") or {}).get("context") or {}
+        if context.get("job_folder") and Path(context["job_folder"]).resolve() != folder.resolve():
+            context = {}
+        return dict(context, job_folder=str(folder))
+
+    def open_recovery(self, folder=None):
+        from .run_history import interrupted
+        folder = self.owned_run_folder if folder is None else Path(folder)
+        if folder is None:
+            return
+        if jobs.active_runner() or self.perim_running:
+            self.say("Finish the active laser operation before reviewing recovery.", "warn")
+            return
+        state = jobs.read_json(folder / "state.json", {}) or {}
+        if not interrupted(state):
+            self.say("This run has no usable interruption record. Reload History.", "warn")
             return
         if self._recovery_dialog and self._recovery_dialog.winfo_exists():
+            if self._recovery_dialog.folder != folder:
+                messagebox.showinfo("Recovery is already open",
+                                    "Close the open recovery review before selecting another run.", parent=self.root)
             self._recovery_dialog.lift()
             return
-        self._recovery_dialog = RecoveryDialog(self, self.active_folder, self.run_state)
+        self._recovery_dialog = RecoveryDialog(self, folder, state)
 
     def open_job_folder(self):
         folder = self.active_folder or self.saved.get(self.gen)

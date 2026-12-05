@@ -131,6 +131,8 @@ EVIDENCE_GROUPS = {
                  ("result", "Observed result"), ("limitations", "Unknowns / limits / cleanup")),
     "Surface": (("machine", "Machine / lens / controller profile"), ("substrate", "Actual substrate / supplier"), ("surface", "Sanding / coating / preparation"),
                 ("focus", "Focus / spacer / work height")),
+    "Measurements": (("measured_stock", "Measured outside size (mm)"), ("measured_face", "Measured usable face (mm)"),
+                     ("measured_marks", "Measured finished marks (mm)"), ("measurement_source", "Measurement source / date")),
     "Settings": (("power_pct", "Power (%) / controller scale"), ("commanded_feed", "Commanded feed (mm/min)"),
                  ("motion_evidence", "Measured / inferred speed and method"), ("row_pitch", "Raster row pitch (mm), or N/A"),
                  ("mode", "M3 / M4 and drawing style"), ("passes", "Pass count / order"), ("dwell", "Stationary dwell (seconds)")),

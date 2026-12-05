@@ -13,7 +13,9 @@ function Ensure-RegistryKey([string]$key) {
 $pythonPath = (Get-Item -LiteralPath $Pythonw).FullName
 $scriptPath = Join-Path $PSScriptRoot 'Laser Photo Studio.pyw'
 if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) { throw 'Studio entry point is missing.' }
-if ([IO.Path]::GetFileName($pythonPath) -ine 'pythonw.exe') { throw 'Use the Pythonw.exe from the Studio shortcut.' }
+if ([IO.Path]::GetFileName($pythonPath) -notin @('pythonw.exe', 'Laser Photo Studio.exe')) {
+    throw 'Use the executable from the Studio shortcut.'
+}
 $openCommand = '"{0}" "{1}" -- "%1"' -f $pythonPath, $scriptPath
 $progId = 'LaserPhotoStudio.Open'
 $base = 'HKCU:\Software\Classes'
