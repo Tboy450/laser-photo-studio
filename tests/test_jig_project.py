@@ -18,6 +18,11 @@ class JigProjectTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
+        for name, value in (('SETTINGS_FILE', self.root/'settings.json'), ('JOBS_DIR', self.root/'jobs'),
+                            ('LOCK_FILE', self.root/'sender.lock')):
+            patcher = patch.object(jobs, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.project = jig_project.Project(tinjig.preset("6 (3 x 2)", pitch_x=54, pitch_y=54))
         self.piece = presets.PIECES["tin51face"]
         self.mat = presets.BUILTIN[0].copy(style="threshold", look="tin", negative=False, pitch=.15,
@@ -32,6 +37,131 @@ class JigProjectTests(unittest.TestCase):
         folder = jobs.save_job(job,verify.verify_job(job),picture=image,extra=dict(placement=position),
                                folder=self.root/name)
         return jig_project.Layer.checked(folder)
+
+    def test_four_tin_board_logo_change_and_direct_run_history(self):
+        from lps import machine
+        from lps.fakegrbl import FakeController, FakeWire, coverage
+        from lps.runner import Runner
+        from lps.sample_library import SampleLibrary
+        project = jig_project.Project(tinjig.Layout('Four tins', 2, 2, pitch_x=54, pitch_y=54, outside_diameter=52.3875))
+        layer = self.source('Forest logo', .10)
+        project.layers = {i: [layer] for i in range(4)}
+        file = self.root/'four-tin-jig.lpsjig'
+        project.save(file)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            app = App(root, SimpleNamespace(demo=True, picture=None, perimeter=None))
+            app.open_tin_jig()
+            jig = app._jig_window
+            jig.open(file)
+            def wait_preview():
+                deadline = time.monotonic()+12
+                while (jig._preview_after or jig.check_stop) and time.monotonic()<deadline:
+                    root.update()
+                    time.sleep(.01)
+                self.assertFalse(jig.check_stop)
+            wait_preview()
+            self.assertEqual(set(jig.overview), {0,1,2,3})
+            self.assertEqual(sum(jig.canvas.type(i)=='image' for i in jig.canvas.find_all()), 4)
+            first_key = jig.project.placement_key(0)
+            first_job = jig.project.check(0)[0][0]
+            # Choosing a different source through the normal library retains the tin's recipe.
+            logo_folder = self.root/'Logos'
+            logo_folder.mkdir()
+            logo = logo_folder/'Psalm logo.png'
+            image = Image.new('L', (40,20), 255)
+            ImageDraw.Draw(image).ellipse((5,2,30,15),fill=0)
+            image.save(logo)
+            app.settings['studio_logo_folder'] = str(logo_folder)
+            app.settings['project_sample_catalog'] = ''
+            jig.select(3)
+            picker = SampleLibrary(app, choose_artwork=jig.replace_logo)
+            picker.search.set('psalm')
+            item = next(item for parent in picker.listing.get_children()
+                        for item in picker.listing.get_children(parent))
+            picker.listing.selection_set(item)
+            picker.select()
+            picker.open_entry()
+            wait_preview()
+            revised = jig.project.check(3)[0][0]
+            self.assertEqual(revised.material, first_job.material)
+            self.assertEqual(jig.project.placement_key(0),first_key)
+            self.assertEqual(jig.project.layout.centre(0),(0.,0.))
+            self.assertIn('Psalm', revised.name)
+            before = revised.geom.art_w
+            jig.width.set('14')
+            jig.resize_artwork()
+            wait_preview()
+            self.assertGreater(jig.project.check(3)[0][0].geom.art_w,before)
+            self.assertEqual(jig.project.check(3)[0][0].material,first_job.material)
+            self.assertEqual(jig.project.placement_key(0),first_key)
+            # Direct framing preparation uses the same named batch as Run list.
+            self.assertTrue(jig.open_selected(frame=True))
+            batch = jig.batch
+            folder = Path(app.source_provenance['folder'])
+            ref = jobs.read_json(folder/'job.json')['jig_reference']
+            self.assertEqual(ref['run_list']['batch'],batch.batch)
+            row = batch.row_for(3,0)
+            app.connected = app.origin_set = True
+            app.last_status = machine.parse_status('<Idle|WPos:0,0,0|WCO:0,0,0|FS:0,0>')
+            app.completed_checks['image'] = app.check_key('image')
+            with patch.object(app,'status_stale',return_value=False), patch.object(app,'start_engraving') as start:
+                jig.run_selected()
+                start.assert_called_once_with(parent=jig)
+                jig.select(0)
+                jig.select(3)
+                jig.open_selected(frame=True)
+                self.assertTrue(app.ready_items()[4][0])
+                app.origin_count += 1
+                jig.open_selected(frame=True)
+                self.assertFalse(app.ready_items()[4][0])
+            folder = Path(app.source_provenance['folder'])
+            spec = dict(start_pass=0,start_index=0,lead=[],expected_start=[0.,0.],pause_between=False,park=[0.,0.],demo=False)
+            jobs.write_json(folder/'run.json',spec)
+            controller=FakeController(speedup=5000)
+            controller.take_output()
+            self.assertEqual(Runner(folder,wire=FakeWire(controller),settle=0).run(),'complete')
+            self.assertEqual(batch.status(row,jig.project,batch.records()),'Finished')
+            np.testing.assert_allclose(coverage(controller,app.job.geom),app.job.passes[0].cells>0,atol=1e-5)
+            self.assertEqual(tuple(controller.phys[:2]),(0.,0.))
+            self.assertEqual(controller.modal['spindle'],'M5')
+            self.assertFalse(jig.replace_logo(logo))
+            jig._batch_states = {3:'Finished'}
+            jig.next_tin()
+            self.assertEqual(jig.index,0)
+            self.assertEqual(jig.project.placement_key(0),first_key)
+        finally:
+            for event in root.tk.call('after','info'):
+                root.tk.call('after','cancel',event)
+            root.destroy()
+
+    def test_library_search_finds_old_jobs_and_keeps_references_out_of_logo_picker(self):
+        from lps.sample_library import Entry, SampleLibrary
+        jobs.JOBS_DIR.mkdir(parents=True, exist_ok=True)
+        for i in range(105):
+            folder = jobs.JOBS_DIR/f'{i:03}'
+            folder.mkdir()
+            jobs.write_json(folder/'job.json', dict(name=f'Old artwork {i}', editable_picture={'file':'picture.png'},
+                                                  material={'look':'tin'}))
+        root=tk.Tk()
+        root.withdraw()
+        try:
+            app=SimpleNamespace(root=root, settings={'project_sample_catalog':'', 'studio_logo_folder':str(self.root/'logos')})
+            window=SampleLibrary(app, saved_only=True)
+            self.assertEqual(len(window.entries),105)
+            window.search.set('artwork 0')
+            visible=[window.listing.item(i,'text') for group in window.listing.get_children()
+                     for i in window.listing.get_children(group)]
+            self.assertIn('Old artwork 0',visible)
+            self.assertNotIn('Old artwork 99',visible)
+            picker=SampleLibrary(app, choose_artwork=lambda path: True)
+            picker.catalog_entries=[Entry('photo','Physical result','Tin','reference',self.root/'photo.png','Test',''),
+                                    Entry('art','Logo input','Tin','image',self.root/'logo.png','Test','')]
+            picker.refresh()
+            self.assertEqual([entry.id for entry in picker.entries],['art'])
+        finally:
+            root.destroy()
 
     def test_pocket_moves_keep_burn_map_recipe_other_pockets_and_shared_zero(self):
         item=self.source("one")

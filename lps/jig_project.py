@@ -18,6 +18,41 @@ def command_digest(job):
     return hashlib.sha256(json.dumps(body, separators=(",", ":")).encode()).hexdigest()
 
 
+def revised_layer(layer, *, artwork=None, width=None):
+    """Save a new ordinary source job; changing art never adopts another job's recipe."""
+    raw, _, source, _, look, placement, provenance = layer.read()
+    position = dict(placement)
+    extra_source = dict(original_job=layer.path, original_sha256=layer.digest)
+    name = source.name
+    if artwork is not None:
+        path = Path(artwork)
+        if path.name.lower() == 'job.json' or path.suffix.lower() == '.lpsjob':
+            picked = job_package.import_job(path) if path.suffix.lower() == '.lpsjob' else path
+            raw = picture_jobs.read(picked)[0]
+        else:
+            raw = imaging.load_picture(path)
+        name = path.parent.name if path.name.lower() == 'job.json' else path.stem
+        extra_source.update(original_picture=str(path.resolve()), original_picture_sha256=jobs.sha256(path))
+        position.update(fit='whole', art_w=source.geom.art_w)
+    if width is not None:
+        if not math.isfinite(width) or width <= 0:
+            raise ValueError('Enter an image width greater than zero.')
+        position.update(fit='whole', art_w=width)
+    job = planner.compile_job(planner.build_job(raw, source.material,
+        planner.Placement(copy.deepcopy(source.piece), **position), look, name=name,
+        legacy_round_margins=True))
+    if width is not None and abs(job.geom.art_w - width) > source.material.pitch / 2 + 1e-6:
+        raise ValueError(f'The usable face limits this image to {job.geom.art_w:.2f} mm wide. '
+                         'The requested width was not applied.')
+    report = verify.verify_job(job)
+    if not report['ok'] or not report['locations']:
+        raise ValueError(verify.summary_text(report))
+    folder = jobs.save_job(job, report, picture=raw, extra=dict(placement=position, look=look,
+        keep_proportions=True, image_perimeter_border_mm=provenance['image_perimeter_border_mm'],
+        pair_check_required=provenance.get('pair_check_required', False), source_provenance=extra_source))
+    return Layer.checked(folder)
+
+
 def rotated_placement(source, placement, rotation, slot):
     dx, dy = placement.get("dx", 0), placement.get("dy", 0)
     for _ in range(rotation):

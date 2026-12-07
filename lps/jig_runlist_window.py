@@ -100,6 +100,7 @@ class RunListWindow(tk.Toplevel):
     def refresh(self):
         if not self.batch:
             return
+        self.jig.batch = self.batch
         try:
             project = Project.read(self.batch.jig)
             self.records = self.batch.records()

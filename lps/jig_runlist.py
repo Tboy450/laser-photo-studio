@@ -25,6 +25,22 @@ class RunList:
     entries: list[Entry]
 
     @classmethod
+    def latest(cls, jig_file):
+        jig = Path(jig_file).resolve()
+        for path in sorted(jig.parent.glob('*.lpsrunlist'), key=lambda p: p.stat().st_mtime_ns, reverse=True):
+            try:
+                batch = cls.read(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if batch.jig == jig:
+                return batch
+        return None
+
+    def row_for(self, pocket, layer):
+        return next((i for i, row in enumerate(self.entries)
+                     if (row.pocket, row.layer) == (pocket, layer)), None)
+
+    @classmethod
     def create(cls, jig_file):
         jig = Path(jig_file).resolve()
         project = Project.read(jig)

@@ -1,4 +1,4 @@
-"""Pocket placement and motion review for the tin jig, entirely offline."""
+"""One board for tin artwork, alignment and the ordinary checked Studio runner."""
 import copy
 import math
 import queue
@@ -8,9 +8,10 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from PIL import ImageTk
+from PIL import Image, ImageTk
 
-from . import jig_project, outlines, simulate, tinjig
+from . import jig_project, jobs, outlines, simulate, tinjig
+from .jig_runlist import RunList
 from .dialogs import FormDialog
 
 
@@ -25,12 +26,21 @@ class JigWindow(tk.Toplevel):
         self.file = None
         self.dirty = False
         self.checked = []
+        self.overview = {}
+        self.batch = None
+        self.frame_proofs = {}
+        self._preview_after = None
+        self._monitor_after = None
+        self._last_run_identity = None
+        self._batch_states = {}
         self.check_stop = None
         self.carton_travel = None
         self.status = tk.StringVar(value="9 tins in three flush rows. 2 1/16 in outside diameter (52.3875 mm). "
                                          "Use Flush spacing to enter another diameter.")
         self.pocket_label = tk.StringVar()
         self.map_mode = tk.StringVar(value="Burn map")
+        ttk.Label(self, text="1  Centre Tin 1 and set shared zero once.   2  Select a tin and adjust.   3  Frame, then Run.",
+                  wraplength=820).pack(fill='x', padx=8, pady=5)
         bar = ttk.Frame(self, padding=5)
         bar.pack(fill="x")
         for name, action in (("New layout…", self.new), ("Open jig…", self.open), ("Save jig", self.save),
@@ -49,6 +59,16 @@ class JigWindow(tk.Toplevel):
         self.layers = tk.Listbox(footer, height=3, exportselection=False)
         self.layers.pack(fill="x", pady=3)
         self.layers.bind("<<ListboxSelect>>", lambda _: self.display())
+        art = ttk.Frame(footer)
+        art.pack(fill='x', pady=3)
+        ttk.Button(art, text='Choose logo…', command=self.choose_logo).pack(side='left')
+        ttk.Button(art, text='Open logo folder', command=self.open_logo_folder).pack(side='left', padx=4)
+        ttk.Label(art, text='Image width').pack(side='left', padx=(10, 3))
+        self.width = tk.StringVar()
+        ttk.Entry(art, textvariable=self.width, width=7).pack(side='left')
+        ttk.Label(art, text='mm').pack(side='left', padx=3)
+        ttk.Button(art, text='Resize', command=self.resize_artwork).pack(side='left')
+        ttk.Button(art, text='Next tin →', command=self.next_tin).pack(side='right')
         row = ttk.Frame(footer)
         row.pack(fill="x")
         for name, action in (("Add job…", self.add), ("Use current checked job", self.add_current),
@@ -80,7 +100,8 @@ class JigWindow(tk.Toplevel):
             ttk.Button(alignment, text=label, width=3,
                        command=lambda dx=dx, dy=dy: self.adjust_position(dx, dy)).pack(side="left")
         ttk.Button(alignment, text="Use head as tin centre", command=self.capture_centre).pack(side="right")
-        ttk.Button(alignment, text="Position dot (1%)", command=lambda: self.app.toggle_dot()).pack(side="right")
+        self.dot_button = ttk.Button(alignment, text="Position dot (1%)", command=lambda: self.app.toggle_dot())
+        self.dot_button.pack(side="right")
         actions = ttk.Frame(footer)
         actions.pack(fill="x", pady=2)
         ttk.Button(actions, text="Set shared zero…", command=self.set_shared_zero).pack(side="left")
@@ -89,9 +110,180 @@ class JigWindow(tk.Toplevel):
         ttk.Button(actions, text="Frame artwork (1%)", command=lambda: self.frame_selected("sticker")).pack(side="left")
         ttk.Button(actions, text="Stop frame", command=lambda: self.app.stop_perimeter()).pack(side="left")
         ttk.Button(actions, text="Run selected tin…", command=self.run_selected).pack(side="right")
+        run = ttk.Frame(footer)
+        run.pack(fill='x', pady=3)
+        self.run_buttons = {}
+        for title, command in (('Pause', 'pause'), ('Resume', 'resume'), ('Stop after row', 'stop'), ('Emergency stop', 'estop')):
+            button = ttk.Button(run, text=title, command=lambda cmd=command: self.control_run(cmd))
+            button.pack(side='left', padx=2)
+            self.run_buttons[command] = button
+        ttk.Button(run, text='More setup…', command=self.toggle_details).pack(side='right')
+        self.run_progress = ttk.Progressbar(footer, maximum=100)
+        self.run_progress.pack(fill='x')
+        self.run_text = tk.StringVar(value='No jig run in progress.')
+        ttk.Label(footer, textvariable=self.run_text, wraplength=820).pack(anchor='w')
+        self._detail_frames = (bar, row, carton)
+        self._details_open = True
+        self.toggle_details()
         ttk.Label(footer, textvariable=self.status, wraplength=720, justify="left").pack(anchor="w", pady=4)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
+        self.monitor_run()
+
+    def toggle_details(self):
+        self._details_open = not self._details_open
+        for frame in self._detail_frames:
+            if self._details_open:
+                frame.pack(fill='x')
+            else:
+                frame.pack_forget()
+
+    def choose_logo(self):
+        from .sample_library import SampleLibrary
+        self._logo_picker = SampleLibrary(self.app, choose_artwork=self.replace_logo)
+
+    def open_logo_folder(self):
+        from .sample_library import logo_directory
+        import os
+        try:
+            folder = logo_directory(self.app.settings)
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(folder))
+        except OSError as exc:
+            self.status.set(f'Could not open logo folder: {exc}')
+
+    def edit_allowed(self):
+        slot = self.project.layout.slots[self.index]
+        if self.app._picture_job_in_use() or slot.done or not slot.enabled:
+            self.status.set('Choose an unfinished tin and wait for the active operation to finish.')
+            return False
+        if self.batch:
+            records = self.batch.records()
+            if any(self.batch.entries[i].pocket == self.index for i in records):
+                self.status.set('This tin has a recorded run. Keep its setup for recovery; use New batch for fresh tins.')
+                return False
+        return True
+
+    def replace_logo(self, path):
+        selected = self.layers.curselection()
+        if not selected or not self.edit_allowed():
+            return False
+        if len(self.project.layers.get(self.index, [])) > 1:
+            self.status.set('This tin has registered layers. Replace the matched set using More setup → Add job.')
+            return False
+        if self.file is None:
+            self.status.set('Save this jig once before choosing its logo.')
+            if not self.save():
+                return False
+        try:
+            revised = jig_project.revised_layer(self.project.layers[self.index][selected[0]], artwork=path)
+            candidate = copy.deepcopy(self.project)
+            candidate.layers[self.index][selected[0]] = revised
+            candidate.check(self.index)
+            self.project = candidate
+            self.changed()
+            self.status.set('Logo changed. The print recipe, round tin and shared zero are retained. Review and frame this tin.')
+            return True
+        except Exception as exc:
+            self.status.set(f'Logo was not changed. {exc}')
+            return False
+
+    def resize_artwork(self):
+        if not self.edit_allowed():
+            return
+        try:
+            width = float(self.width.get())
+            candidate = copy.deepcopy(self.project)
+            candidate.layers[self.index] = [jig_project.revised_layer(layer, width=width)
+                                            for layer in candidate.layers.get(self.index, [])]
+            if not candidate.layers[self.index]:
+                raise ValueError('Assign a logo first.')
+            candidate.check(self.index)
+            self.project = candidate
+            self.changed()
+            self.status.set('Image resized proportionally, including its padding. Tin and zero retained. Frame the new size.')
+        except Exception as exc:
+            self.status.set(f'Size was not changed. {exc}')
+
+    def ensure_batch(self):
+        if self.file is None:
+            raise ValueError('Save the jig first.')
+        if self.batch is None or self.batch.jig != self.file.resolve():
+            self.batch = RunList.latest(self.file) or RunList.create(self.file)
+        expected = [(i, n, layer.digest) for i in self.project.layout.queue()
+                    for n, layer in enumerate(self.project.layers.get(i, []))]
+        actual = [(row.pocket, row.layer, row.digest) for row in self.batch.entries]
+        if actual != expected:
+            records = self.batch.records()
+            if not records:
+                self.batch = RunList.create(self.file)
+            else:
+                # Updating unprinted artwork keeps the existing batch identity and completed rows.
+                from .jig_runlist import Entry
+                entries = list(self.batch.entries)
+                for idx, row in enumerate(entries):
+                    layers = self.project.layers.get(row.pocket, [])
+                    if idx not in records and row.layer < len(layers):
+                        layer = layers[row.layer]
+                        entries[idx] = Entry(row.pocket, row.layer, layer.name, layer.digest)
+                if {(p, n) for p, n, _ in expected} != {(r.pocket, r.layer) for r in entries}:
+                    raise ValueError('The batch layout changed. Review its run list before starting another tin.')
+                self.batch.entries = entries
+                jobs.write_json(self.batch.file, dict(version=1, jig=str(self.batch.jig), batch=self.batch.batch,
+                                                     entries=[vars(row) for row in entries]))
+        return self.batch
+
+    def next_tin(self):
+        indices = [i for i in self.project.layout.queue() if self.project.layers.get(i)]
+        if not indices:
+            return
+        for i in indices[indices.index(self.index)+1:] + indices[:indices.index(self.index)+1] if self.index in indices else indices:
+            if self._batch_states.get(i) != 'Finished':
+                self.select(i)
+                return
+        self.status.set('All tins in this batch are finished. Choose New batch for fresh tins.')
+
+    def control_run(self, command):
+        folder = getattr(self.app, 'active_folder', None)
+        ref = (jobs.read_json(Path(folder) / 'job.json', {}) or {}).get('jig_reference') if folder else None
+        if not ref or not self.file or ref.get('file') != str(self.file.resolve()):
+            self.status.set('There is no active run for this jig.')
+            return
+        if command == 'resume':
+            self.app.resume_run()
+        else:
+            self.app.control(command)
+
+    def monitor_run(self):
+        app = self.app
+        folder = getattr(app, 'active_folder', None)
+        state = getattr(app, 'run_state', None) or {}
+        identity = (folder, state.get('phase'))
+        if identity != self._last_run_identity:
+            self._last_run_identity = identity
+            doc = jobs.read_json(Path(folder) / 'job.json', {}) if folder else {}
+            self._run_ref = (doc or {}).get('jig_reference') or {}
+            if self.batch:
+                records = self.batch.records()
+                self._batch_states = {row.pocket: self.batch.status(i, self.project, records)
+                                      for i, row in enumerate(self.batch.entries)}
+                self.draw()
+        mine = bool(self.file and getattr(self, '_run_ref', {}).get('file') == str(self.file.resolve()))
+        phase = state.get('phase') if mine else None
+        owned = mine and folder == getattr(app, 'owned_run_folder', None)
+        allowed = {'pause': phase == 'running', 'resume': phase == 'paused' or phase == 'stopped' and bool(state.get('resume')),
+                   'stop': phase in ('running', 'paused', 'waiting_photo'),
+                   'estop': phase in ('running', 'paused', 'waiting_photo', 'connecting')}
+        for cmd, button in self.run_buttons.items():
+            button.state(['!disabled'] if owned and allowed[cmd] else ['disabled'])
+        self.run_progress.configure(value=100 * state.get('progress', 0) if mine else 0)
+        self.dot_button.configure(text='Dot OFF' if getattr(app, 'dot_on', False) else 'Position dot (1%)')
+        if mine:
+            self.run_text.set(f"Tin {self._run_ref['pocket']+1} · {phase} · {state.get('progress', 0)*100:.0f}% sent. "
+                              + state.get('message', ''))
+        else:
+            self.run_text.set('No run for this jig. Select a tin, frame its placement, then Run selected tin.')
+        self._monitor_after = self.after(500, self.monitor_run)
 
     def open_run_list(self):
         from .jig_runlist_window import RunListWindow
@@ -101,10 +293,14 @@ class JigWindow(tk.Toplevel):
         if old is not None and old.winfo_exists():
             old.destroy()
         self._run_list = RunListWindow(self)
+        self.batch = self._run_list.batch
 
     def close(self):
         if self.may_replace():
             self.cancel_check()
+            for timer in (self._preview_after, self._monitor_after):
+                if timer:
+                    self.after_cancel(timer)
             self.destroy()
 
     def may_replace(self):
@@ -141,6 +337,9 @@ class JigWindow(tk.Toplevel):
             return
         if self.may_replace():
             self.project, self.file, self.index, self.dirty = project, Path(path), 0, False
+            self.batch = RunList.latest(self.file)
+            self.overview.clear()
+            self.frame_proofs.clear()
             self.title(f"Tin jig · {self.file.name}")
             self.refresh("Select a tin, then frame it or preview the job.")
 
@@ -155,6 +354,9 @@ class JigWindow(tk.Toplevel):
             if self.may_replace():
                 diameter = self.project.layout.outside_diameter or self.project.layout.pitch_x
                 self.project = jig_project.Project(tinjig.flush_layout(name, diameter))
+                self.batch = None
+                self.overview.clear()
+                self.frame_proofs.clear()
                 self.file, self.index, self.dirty = None, 0, True
                 self.title("Tin jig · New layout")
                 self.refresh(f"Flush rows. Tin outside diameter and both centre spacings are {diameter:g} mm.")
@@ -340,15 +542,14 @@ class JigWindow(tk.Toplevel):
 
     def nudge_artwork(self, dx, dy):
         slot = self.project.layout.slots[self.index]
-        if self.app._picture_job_in_use() or slot.done or not slot.enabled or not self.project.layers.get(self.index):
+        if not self.project.layers.get(self.index) or not self.edit_allowed():
             self.status.set("Choose an unfinished, assigned pocket and wait for the laser to finish moving.")
             return
         step = float(self.artwork_step.get())
         slot.image_dx = round(slot.image_dx + dx * step, 6)
         slot.image_dy = round(slot.image_dy + dy * step, 6)
         self.changed()
-        self.map_mode.set("Image circle")
-        self.check()
+        # Keep the artwork visible while the selected tin's new preview is checked.
 
     def frame_selected(self, mode="image"):
         app = self.app
@@ -359,7 +560,7 @@ class JigWindow(tk.Toplevel):
             return
         app.run_perimeter(mode, parent=self, require_circle=(mode == "image"))
         if not app.perim_running:
-            self.status.set("No frame is running. See the placement message in Studio.")
+            self.status.set('Frame not started. ' + self.frame_message())
             return
         pocket = self.index + 1
         key = app.check_key(mode)
@@ -368,21 +569,63 @@ class JigWindow(tk.Toplevel):
             if app.perim_running:
                 self.after(100, finish)
             elif app.completed_checks.get(mode) == key:
+                self.remember_frame(mode)
                 self.status.set(f"Pocket {pocket} frame complete. Head is back at the shared zero.")
             else:
-                self.status.set(f"Pocket {pocket} frame did not complete. See the placement message in Studio.")
+                self.status.set(f"Pocket {pocket} frame did not complete. " + self.frame_message())
         self.after(100, finish)
 
     def run_selected(self):
         selected = self.layers.curselection()
         app = self.app
         ref = (app.source_provenance or {}).get("jig_reference") or {}
-        if (app._picture_job_in_use() or not selected or self.dirty or ref.get("file") != self.jig_ref()["file"]
+        if app._picture_job_in_use() or not selected:
+            self.status.set('Choose a tin and wait for the active operation to finish.')
+            return
+        if (self.dirty or self.file is None) and not self.save():
+            return
+        try:
+            batch = self.ensure_batch()
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.status.set(str(exc))
+            return
+        if (self.dirty or ref.get("file") != self.jig_ref()["file"]
                 or ref.get("pocket") != self.index or ref.get("layer") != selected[0]
-                or ref.get("key") != self.project.placement_key(self.index) or not app.ready_items()[4][0]):
+                or ref.get("key") != self.project.placement_key(self.index)
+                or (ref.get('run_list') or {}).get('batch') != batch.batch):
+            if not self.open_selected(frame=True):
+                return
+        if not app.ready_items()[4][0]:
             self.status.set("Frame the selected tin at its current placement before running it.")
             return
         app.start_engraving(parent=self)
+
+    def frame_message(self):
+        return str(self.app.perim_lbl.cget('text')) + ' ' + getattr(self.app, '_said', ('',))[0]
+
+    def frame_identity(self):
+        app = self.app
+        st = app.last_status
+        if not app.can_keep_live_jig_zero(self.jig_ref()) or app.connection_rebooted:
+            return None
+        return (self.project.placement_key(self.index), jig_project.command_digest(app.job),
+                app.origin_count, id(app.worker), tuple(getattr(st, 'wco', None) or ()))
+
+    def remember_frame(self, mode):
+        ref = (self.app.source_provenance or {}).get('jig_reference') or {}
+        # A click in another pocket during a check must not give that pocket credit.
+        if ref.get('pocket') != self.index:
+            return
+        identity = self.frame_identity()
+        if identity:
+            self.frame_proofs[(self.index, ref.get('layer', 0), mode)] = identity
+
+    def restore_frame(self, layer):
+        identity = self.frame_identity()
+        if identity:
+            for mode in ('image', 'sticker'):
+                if self.frame_proofs.get((self.index, layer, mode)) == identity:
+                    self.app.completed_checks[mode] = self.app.check_key(mode)
 
     def open_selected(self, frame=False):
         selected = self.layers.curselection()
@@ -395,8 +638,13 @@ class JigWindow(tk.Toplevel):
         if (self.dirty or self.file is None) and not self.save():
             return
         try:
-            folder = self.project.prepare(self.file, self.index, selected[0])
+            batch = self.ensure_batch()
+            row = batch.row_for(self.index, selected[0])
+            if row is None:
+                raise ValueError('This layer is not in the current batch. Review the run list.')
+            folder = batch.prepare(row)
             if self.app.open_saved_job(folder):
+                self.restore_frame(selected[0])
                 self.app.goto(4 if frame else 3)
                 if not frame:
                     self.app.root.lift()
@@ -407,13 +655,21 @@ class JigWindow(tk.Toplevel):
             self.status.set(f"Could not prepare this pocket. {exc}")
 
     def select(self, i):
+        selected = self.layers.curselection()
+        if selected:
+            for mode in ('image', 'sticker'):
+                if (hasattr(self.app, 'completed_checks') and
+                        self.app.completed_checks.get(mode) == self.app.check_key(mode)):
+                    self.remember_frame(mode)
         self.index = i
         self.refresh("Choose a framing check or preview this pocket.")
 
     def refresh(self, message=None):
         self.cancel_check()
         self.carton_travel = None
-        self.checked = []
+        self.overview = {i: value for i, value in self.overview.items()
+                         if i < len(self.project.layout.slots) and value[0] == self.project.placement_key(i)}
+        self.checked = self.overview.get(self.index, (None, []))[1]
         self.layers.delete(0, "end")
         for n,layer in enumerate(self.project.layers.get(self.index, []), 1):
             self.layers.insert("end", f"{n}. {layer.name}")
@@ -429,6 +685,10 @@ class JigWindow(tk.Toplevel):
         if message:
             self.status.set(message)
         self.draw()
+        if self._preview_after:
+            self.after_cancel(self._preview_after)
+        if self.project.layers:
+            self._preview_after = self.after(160, self.check)
 
     def cancel_check(self):
         if self.check_stop is not None:
@@ -436,17 +696,22 @@ class JigWindow(tk.Toplevel):
             self.check_stop = None
 
     def check(self, whole=False):
+        if self._preview_after:
+            self.after_cancel(self._preview_after)
+            self._preview_after = None
         self.cancel_check()
         stop = self.check_stop = threading.Event()
         events = queue.SimpleQueue()
         project, selected = copy.deepcopy(self.project), self.index
-        self.checked, self.carton_travel = [], None
+        self.carton_travel = None
         self.draw()
         self.status.set("Checking pocket placements and command travel offline…")
         def work():
             read = lru_cache(maxsize=4)(jig_project.Layer.read)
-            selected_jobs, bounds = [], [0., 0., 0., 0.]
-            pockets = ([i for i in project.layout.enabled() if project.layers.get(i)] if whole else [selected])
+            bounds = [0., 0., 0., 0.]
+            pockets = [i for i in project.layout.enabled() if project.layers.get(i)]
+            pockets.sort(key=lambda i: i != selected)
+            cached = dict(self.overview)
             warnings = set()
             try:
                 if not pockets:
@@ -454,31 +719,42 @@ class JigWindow(tk.Toplevel):
                 for i in pockets:
                     if stop.is_set():
                         return
-                    plans = project.check(i, read)
-                    if i == selected:
-                        selected_jobs = plans
+                    key = project.placement_key(i)
+                    plans = cached[i][1] if i in cached and cached[i][0] == key else project.check(i, read)
+                    events.put(('pocket', i, key, plans))
                     for job, report, _ in plans:
                         t = report["travel"]
                         bounds = [min(bounds[0], t[0]), min(bounds[1], t[1]),
                                   max(bounds[2], t[2]), max(bounds[3], t[3])]
                         if project.neighbouring_pockets(i, job.piece["w"]):
                             warnings.add(i+1)
-                events.put((selected_jobs, bounds, len(pockets), sorted(warnings), None))
+                events.put(('done', bounds, len(pockets), sorted(warnings)))
             except Exception as exc:
-                events.put(([], None, 0, [], str(exc)))
+                events.put(('error', str(exc)))
         def finish():
             if stop.is_set():
                 return
             try:
-                placed, bounds, count, warnings, error = events.get_nowait()
+                event = events.get_nowait()
             except queue.Empty:
                 self.after(80, finish)
                 return
+            if event[0] == 'pocket':
+                _, i, key, plans = event
+                if key == self.project.placement_key(i):
+                    self.overview[i] = (key, plans)
+                    if i == self.index:
+                        self.checked = plans
+                        self.display()
+                    self.draw()
+                self.after(1, finish)
+                return
             self.check_stop = None
-            self.checked = placed
-            if error:
-                self.status.set(f"Check stopped. {error}")
-            elif whole:
+            if event[0] == 'error':
+                self.status.set(f"Preview stopped. {event[1]}")
+                return
+            _, bounds, count, warnings = event
+            if whole:
                 self.carton_travel = bounds
                 self.map_mode.set("Travel")
                 a,b,d,e = bounds
@@ -500,10 +776,11 @@ class JigWindow(tk.Toplevel):
             self.status.set(self.carton_summary)
         elif self.checked and selected:
             job,report,_ = self.checked[selected[0]]
+            self.width.set(f'{job.geom.art_w:.2f}')
             x0,y0,x1,y1=report["travel"]
             near=self.project.neighbouring_pockets(self.index, job.piece["w"])
             warning = (" This lid diameter overlaps pocket(s) "+", ".join(map(str,near))+" at the entered spacing." if near else "")
-            self.status.set(f"{job.name} · {report['locations']:,} marked cells · {job.material.feed:g} mm/min · "
+            self.status.set(f"{job.name} · {report['locations']:,} marked cells · {job.material.power/10:g}% · {job.material.feed:g} mm/min · "
                             f"{job.material.pitch:g} mm rows. Travel including jig zero: X {min(0,x0):.2f} to {max(0,x1):.2f}, "
                             f"Y {min(0,y0):.2f} to {max(0,y1):.2f} mm. Check cord reach on the bed.{warning}")
         self.draw()
@@ -531,28 +808,42 @@ class JigWindow(tk.Toplevel):
             tag=f"pocket{i}"
             color="#f8bb54" if i==self.index else "#8da1ad" if layout.slots[i].enabled else "#46515b"
             c.create_oval(*xy(x-r,y+r),*xy(x+r,y-r),outline=color,fill="#293945",width=2,tags=tag)
-            c.create_text(*xy(x,y),text=str(i+1),fill=color,tags=tag)
             c.tag_bind(tag,"<Button-1>",lambda _,i=i:self.select(i))
+        self.preview_images = []
+        for i, (_, plans) in self.overview.items():
+            if not plans:
+                continue
+            chosen = selected[0] if i == self.index and selected and selected[0] < len(plans) else 0
+            shown = plans[chosen][0]
+            g = shown.geom
+            burn = simulate.laser_input(shown).convert('L')
+            # Light marks on the dark board; untouched pixels expose the round stock below.
+            alpha = burn.point(lambda v: 255-v)
+            bitmap = Image.new('RGBA', burn.size, (238, 230, 211, 0))
+            bitmap.putalpha(alpha)
+            bitmap = bitmap.resize((max(1,round(g.art_w*scale)), max(1,round(g.art_h*scale))))
+            photo = ImageTk.PhotoImage(bitmap, master=self)
+            self.preview_images.append(photo)
+            c.create_image(*xy(g.x0,g.yt), image=photo, anchor='nw', tags=f'pocket{i}')
         if self.carton_travel and self.map_mode.get() == "Travel":
             a,b,d,e=self.carton_travel
             c.create_rectangle(*xy(a,e),*xy(d,b),outline="#6fe0fb",dash=(4,2))
         elif job:
             mode = self.map_mode.get()
-            if mode == "Burn map":
-                g = job.geom
-                bitmap=simulate.laser_input(job).resize((max(1,round(g.art_w*scale)),max(1,round(g.art_h*scale))))
-                self.preview_image=ImageTk.PhotoImage(bitmap,master=self)
-                c.create_image(*xy(g.x0,g.yt),image=self.preview_image,anchor="nw")
-            elif mode == "Travel":
+            if mode == "Travel":
                 a,b,d,e=report["travel"]
                 c.create_rectangle(*xy(min(0,a),max(0,e)),*xy(max(0,d),min(0,b)),outline="#6fe0fb",dash=(4,2))
-            else:
+            elif mode == 'Image circle':
                 partner=next((peer for peer,_,_ in self.checked if peer is not job),None)
                 paths,message=outlines.circular_image_guide(job,provenance["image_perimeter_border_mm"],partner)
                 for path in paths:
                     c.create_line(*(v for pt in path for v in xy(*pt)),fill="#6fe0fb",width=2)
                 if not paths:
                     self.status.set(message)
+        for i, (x, y) in enumerate(centers):
+            state = self._batch_states.get(i, '')
+            c.create_text(*xy(x, y-r), text=f'Tin {i+1}' + (f' · {state}' if state else ''),
+                          anchor='s', fill='#f8bb54' if i == self.index else '#ffffff', tags=f'pocket{i}')
         zx,zy=xy(0,0)
         c.create_line(zx-6,zy,zx+6,zy,fill="#ff8648")
         c.create_line(zx,zy-6,zx,zy+6,fill="#ff8648")
