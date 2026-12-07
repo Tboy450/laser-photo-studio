@@ -961,6 +961,12 @@ class LaserMixin:
             self.pill.configure(text=f" {'LASER ON (dot) - ' if self.dot_on else ''}{demo} - "
                                      f"{st.state if st else '...'}{pos} ",
                                 bg=COLORS["bad"] if self.dot_on else COLORS["ok"], fg=COLORS["bg"])
+        elif (rs and self.active_folder is not None and self.active_folder == self.owned_run_folder
+              and self.worker is None and rs.get("phase") in ("complete", "stopped", "dropout", "fault")):
+            phase = rs["phase"]
+            label = "Demo finished" if phase == "complete" and rs.get("demo") else PHASE_TEXT[phase]
+            self.pill.configure(text=f" Job: {label} ",
+                                bg=COLORS["ok" if phase == "complete" else "warn"], fg=COLORS["bg"])
         else:
             self.pill.configure(text=" Not connected ", bg=COLORS["pill"], fg=COLORS["header_ink"])
         self.origin_help.configure(text=f"Job zero is the {self.origin_words()}. "
