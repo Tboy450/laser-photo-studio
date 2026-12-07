@@ -101,6 +101,8 @@ class App(PlaceMixin, LaserMixin):
                     if getattr(args, 'startup_report', None):
                         self._startup_report(Path(args.startup_report))
             self.root.after(200, open_initial_job)
+        if getattr(args, "jig", None):
+            self.root.after(300, lambda: self.open_tin_jig(args.jig))
 
     # ================================================================ layout
     def _build_ui(self):
@@ -209,13 +211,15 @@ class App(PlaceMixin, LaserMixin):
             anchor="w", pady=(6, 0))
         self._next(f, "Next: material  >", 1)
 
-    def open_tin_jig(self):
+    def open_tin_jig(self, path=None):
         from .jig_window import JigWindow
         window = getattr(self, "_jig_window", None)
         if window is None or not window.winfo_exists():
             self._jig_window = JigWindow(self)
         else:
             window.lift()
+        if path is not None:
+            self._jig_window.open(path)
 
     def open_sample_library(self, saved_only=False):
         browser = getattr(self, "_sample_library", None)
@@ -418,13 +422,8 @@ class App(PlaceMixin, LaserMixin):
             if self._build_after:
                 self.root.after_cancel(self._build_after)
                 self._build_after = None
-            old_jig = (self.source_provenance or {}).get("jig_reference") or {}
             new_jig = provenance.get("jig_reference") or {}
-            st = self.last_status
-            keep_jig_zero = bool(new_jig.get("datum") and old_jig.get("file") == new_jig.get("file")
-                                 and old_jig.get("datum") == new_jig["datum"] and self.origin_set and self.connected
-                                 and st and st.idle_off and st.wpos and not self.status_stale()
-                                 and all(abs(v) <= .01 for v in st.wpos[:2]))
+            keep_jig_zero = self.can_keep_live_jig_zero(new_jig)
             self.gen += 1  # reject outstanding builds of the previous picture
             self._adopt_material_snapshot(job.material)
             self.picture = self.picture_raw = raw
@@ -1396,6 +1395,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="Laser Photo Studio")
     ap.add_argument("picture", nargs="?")
     ap.add_argument('--job', help='open an editable saved Studio picture job folder or job.json')
+    ap.add_argument("--jig", metavar="FILE", help="open a saved tin jig")
     ap.add_argument('--connect', metavar='PORT', help='explicitly connect after a saved picture job loads; no motion or print')
     ap.add_argument('--startup-report', metavar='JSON', help='write a local loading/connection diagnostic for --job')
     ap.add_argument("--perimeter", nargs="?", const="", default=None, help="open the perimeter check (optional .nc)")

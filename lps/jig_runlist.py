@@ -25,6 +25,22 @@ class RunList:
     entries: list[Entry]
 
     @classmethod
+    def latest(cls, jig_file):
+        jig = Path(jig_file).resolve()
+        for path in sorted(jig.parent.glob('*.lpsrunlist'), key=lambda p: p.stat().st_mtime_ns, reverse=True):
+            try:
+                batch = cls.read(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if batch.jig == jig:
+                return batch
+        return None
+
+    def row_for(self, pocket, layer):
+        return next((i for i, row in enumerate(self.entries)
+                     if (row.pocket, row.layer) == (pocket, layer)), None)
+
+    @classmethod
     def create(cls, jig_file):
         jig = Path(jig_file).resolve()
         project = Project.read(jig)
@@ -59,6 +75,22 @@ class RunList:
         for run in jobs.JOBS_DIR.glob("*/run.json"):
             folder = run.parent
             doc = jobs.read_json(folder / "job.json", {}) or {}
+            bundle = doc.get('jig_batch')
+            if bundle and bundle.get('batch') == self.batch:
+                spec = jobs.read_json(run, {}) or {}
+                state = jobs.read_json(folder / 'state.json', {}) or {}
+                if spec.get('demo') is True or state.get('demo') is True:
+                    continue
+                for e in bundle['entries']:
+                    idx = e['row']
+                    if not 0 <= idx < len(self.entries) or self.entries[idx].digest != e['digest']:
+                        continue
+                    done = set(e['passes']).issubset(state.get('completed', [])) and state.get('demo') is False
+                    phase = 'complete' if done else state.get('phase', 'unconfirmed')
+                    prior = found.get(idx)
+                    if not prior or prior[0] != 'complete' and (phase == 'complete' or prior[1].name < folder.name):
+                        found[idx] = phase, folder, e['key']
+                continue
             ref = doc.get("jig_reference") or {}
             tag = ref.get("run_list") or {}
             if tag.get("batch") != self.batch:

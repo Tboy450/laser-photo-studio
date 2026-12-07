@@ -6,7 +6,7 @@ import sys
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from . import jobs, machine, presets, row_recipe
+from . import jig_batch, jobs, machine, presets, row_recipe
 from .presets import STYLES, Material
 from .ui_common import COLORS, ScrollFrame, paint, wrap_label
 
@@ -641,6 +641,7 @@ class RecoveryDialog(tk.Toplevel):
         page.pack(fill="both", expand=True)
         f = page.inner
         job = jobs.read_json(folder / "job.json", {}) or {}
+        self.is_jig = bool(job.get('jig_batch'))
         npass = len(job.get("passes", []))
         pi = int(self.res.get("start_pass", 0))
         ptitle = job.get("passes", [{}] * (pi + 1))[pi].get("title", f"pass {pi + 1}") if pi < npass else "end"
@@ -683,13 +684,15 @@ class RecoveryDialog(tk.Toplevel):
         self.conn.pack(anchor="w", pady=(4, 0))
         s2 = ttk.LabelFrame(self.steps, text="2. Verify the stop point", style="Card.TLabelframe")
         s2.pack(fill="x", pady=4)
-        txt = ("Verify the head against the saved stop point and confirm the physical alignment."
+        txt = ("Resume uses the original jig alignment and shared zero. Confirm the tins and head have stayed in place."
+               if self.is_jig else "Verify the head against the saved stop point and confirm the physical alignment."
                if self.kept else "Check the head against the end of the last mark. After a USB drop the saved "
                "point is a candidate. Turn the dot off before confirming. Confirmation records coordinates "
                "with the head stationary.")
         wrap_label(s2, txt, width=470).pack(anchor="w")
         row = ttk.Frame(s2)
-        row.pack(fill="x", pady=(6, 0))
+        if not self.is_jig:
+            row.pack(fill="x", pady=(6, 0))
         self.dot_btn = ttk.Button(row, text="Dot on", command=self.app.toggle_dot)
         self.dot_btn.pack(side="left")
         self.step = tk.DoubleVar(value=0.1)
@@ -791,6 +794,17 @@ class RecoveryDialog(tk.Toplevel):
                                 "Turn off the 1% dot and wait for a fresh Idle position before confirming.",
                                 parent=self)
             return
+        if self.is_jig:
+            problem = self.jig_resume_problem(observed)
+            if problem:
+                messagebox.showinfo("Jig recovery", problem, parent=self)
+                return
+            if messagebox.askyesno("Confirm the jig stayed aligned",
+                    "Have the jig, tins and laser head stayed physically in place since the verified stop?",
+                    parent=self, default="no"):
+                self.declared = not self.jig_resume_problem(self.app.last_status)
+                self.refresh()
+            return
         if self.app.origin_set and not self.at_point():
             messagebox.showinfo("Job zero is already set",
                                 "The head is away from the saved stop point. Keep the current zero. "
@@ -846,6 +860,8 @@ class RecoveryDialog(tk.Toplevel):
         self.go.state(["disabled"] if blocked else ["!disabled"])
 
     def blocked_reason(self):
+        if self.is_jig and (problem := jig_batch.resume_problem(self.state)):
+            return problem
         if conflict := self.connection_conflict():
             return conflict
         st = self.app.last_status
@@ -862,11 +878,20 @@ class RecoveryDialog(tk.Toplevel):
         worker = self.app.worker
         if worker and (worker.busy or not worker.tasks.empty()):
             return "Wait for the current laser control to finish."
+        if self.is_jig and (problem := self.jig_resume_problem(st)):
+            return problem
         if not self.declared:
             return "Verify the physical stop point and confirm it in step 2."
         if not self.at_point():
             return "The reported head position does not match the saved stop point."
         return ""
+
+    def jig_resume_problem(self, status):
+        if self.app.connection_rebooted:
+            return 'The controller reset after the stop. The original shared jig zero is unverified.'
+        if status is None or self.app.status_stale():
+            return 'Waiting for a fresh controller position.'
+        return jig_batch.resume_problem(self.state, status)
 
     def ready(self):
         return not self.blocked_reason()

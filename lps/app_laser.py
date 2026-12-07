@@ -27,6 +27,8 @@ PHASE_TEXT = dict(starting="Starting", connecting="Connecting", running="Engravi
                   stopping="Stopping after this row", waiting_photo="Waiting for your photo", complete="Finished",
                   stopped="Stopped - position kept", dropout="USB dropped out", fault="Stopped by a problem")
 CHECK_LABELS = {
+    "art_circle": "Artwork circle",
+    "tin_circle": "Tin circle",
     "image": "Image perimeter",
     "travel": "Total travel perimeter",
     "travel_lit": "Total travel perimeter",
@@ -36,6 +38,8 @@ CHECK_LABELS = {
     "dry": "Dry run",
 }
 CHECK_HELP = {
+    "art_circle": "1% beam. One circle at the artwork's size and placed centre. Approach and return are beam off.",
+    "tin_circle": "1% beam. One circle at the saved tin's outside diameter and tin centre. Approach and return are beam off.",
     "travel": "Laser off. Frames the full travel envelope, including run-ups. It can cross no-burn zones.",
     "travel_lit": "1% beam around the full travel envelope, including run-ups. This is the travel rectangle, "
                   "not the image or round lid outline; it can extend past the piece and cross no-burn zones. "
@@ -114,6 +118,7 @@ class LaserMixin:
         self.background_conn_lbl.pack(anchor="w")
         ttk.Button(c, text="Restore saved setup / position...", command=self.restore_saved_setup).pack(
             anchor="w", pady=(6, 0))
+        ttk.Button(c, text="Keep saved jig zero", command=self.keep_saved_jig_zero).pack(anchor="w")
         self.memory_lbl = wrap_label(c, "Setup position is saved locally after setting job zero.", style="Small.TLabel")
         self.memory_lbl.pack(anchor="w", pady=(4, 0))
         self.btn_unlock = ttk.Button(c, text="Unlock ($X - doesn't move anything)", command=self.unlock)
@@ -698,6 +703,41 @@ class LaserMixin:
         self.worker.submit("restore_position", self.worker.restore_position, point[:2], st, ctx, keep_coordinates=keep)
         return True
 
+    def keep_saved_jig_zero(self):
+        """Reattach the loaded jig to the existing controller frame using status only."""
+        from .jig_project import same_datum
+        if not self.need_connection() or self._picture_job_in_use():
+            return
+        ref = (self.source_provenance or {}).get("jig_reference") or {}
+        rec = self.saved_position()
+        saved = ((rec.get("context") or {}).get("source_provenance") or {}).get("jig_reference") or {}
+        st = self.last_status
+        if (not same_datum(ref, saved)
+                or self.connection_rebooted or rec.get("reset") or rec.get("in_flight")
+                or rec.get("coordinate_uncertain") or self.status_stale()
+                or not position_memory.matches(st, rec.get("last_idle"))):
+            self.say("Saved jig zero could not be verified. Check the reference before running any trace.", "warn")
+            return
+        if not self._jig_placement_ok(ref, self.job):
+            return
+        self.worker.submit("restore_position", self.worker.restore_position, st.wpos[:2], st,
+                           self.setup_context(), keep_coordinates=True)
+
+    def can_keep_live_jig_zero(self, ref):
+        from .jig_project import same_datum
+        current = (self.source_provenance or {}).get("jig_reference") or {}
+        st = self.last_status
+        if not (same_datum(ref, current)
+                and self.connected and self.origin_set and st and st.idle_off and st.wpos and not self.status_stale()):
+            return False
+        if all(abs(v) <= .01 for v in st.wpos[:2]):
+            return True
+        rec = self.saved_position()
+        saved = ((rec.get("context") or {}).get("source_provenance") or {}).get("jig_reference") or {}
+        return bool(same_datum(ref, saved)
+                    and not self.connection_rebooted and not rec.get("reset") and not rec.get("in_flight")
+                    and not rec.get("coordinate_uncertain") and position_memory.matches(st, rec.get("last_idle")))
+
     # ================================================================ events
     def machine_event(self, ev):
         kind = ev[0]
@@ -921,6 +961,12 @@ class LaserMixin:
             self.pill.configure(text=f" {'LASER ON (dot) - ' if self.dot_on else ''}{demo} - "
                                      f"{st.state if st else '...'}{pos} ",
                                 bg=COLORS["bad"] if self.dot_on else COLORS["ok"], fg=COLORS["bg"])
+        elif (rs and self.active_folder is not None and self.active_folder == self.owned_run_folder
+              and self.worker is None and rs.get("phase") in ("complete", "stopped", "dropout", "fault")):
+            phase = rs["phase"]
+            label = "Demo finished" if phase == "complete" and rs.get("demo") else PHASE_TEXT[phase]
+            self.pill.configure(text=f" Job: {label} ",
+                                bg=COLORS["ok" if phase == "complete" else "warn"], fg=COLORS["bg"])
         else:
             self.pill.configure(text=" Not connected ", bg=COLORS["pill"], fg=COLORS["header_ink"])
         self.origin_help.configure(text=f"Job zero is the {self.origin_words()}. "
@@ -991,7 +1037,7 @@ class LaserMixin:
 
     def check_key(self, mode=None):
         key = self.gen, self.origin_count, id(self.gfile) if self.gfile else None
-        if mode == "image" and (self.image_border.get().strip() or self._pair):
+        if mode in ("image", "art_circle") and (self.image_border.get().strip() or self._pair):
             return (*key, self.image_border.get().strip(), self._pair[1] if self._pair else None)
         passes = self.check_passes() if mode == "sticker" else None
         return (*key, passes) if passes else key
@@ -1009,6 +1055,7 @@ class LaserMixin:
         key = self.check_key()
         perim = (not self.layout_pending and self.origin_set and
                  (self.completed_checks.get("image") == self.check_key("image") or
+                  self.completed_checks.get("art_circle") == self.check_key("art_circle") or
                   any(self.completed_checks.get(mode) == key for mode in ("sticker", "burn", "dry"))))
         at_start = bool(self.connected and self.origin_set and not self.status_stale() and st and st.state == "Idle" and st.wpos
                         and math.hypot(st.wpos[0], st.wpos[1]) <= 0.05)
@@ -1132,6 +1179,18 @@ class LaserMixin:
         return outlines.printed_image_guide(self.job)
 
     def check_paths(self, mode):
+        if mode in ('art_circle', 'tin_circle'):
+            if not self.verified_layout():
+                return []
+            if mode == 'art_circle':
+                return outlines.jig_artwork_circle(self.job, self.image_border.get(), self._pair[2] if self._pair else None)[0]
+            ref = (self.source_provenance or {}).get('jig_reference') or {}
+            if not ref:
+                return []
+            from .jig_project import Project
+            layout = Project.read(ref['file']).layout
+            x, y = layout.centre(ref['pocket'])
+            return outlines.circle_path(x, y, (layout.outside_diameter or min(layout.pitch_x, layout.pitch_y))/2)
         if self.gfile and not self.gfile.get("linear_xy"):
             return []
         if mode == "image":
@@ -1170,13 +1229,51 @@ class LaserMixin:
             messagebox.showinfo("Check jig placement", str(exc), parent=self.root)
             return False
 
-    def run_perimeter(self, mode):
+    def _apply_jig_artwork_shift(self, ref):
+        from .jig_project import Project, command_digest, preview_artwork_shift
+        path, index = Path(ref["file"]), ref["pocket"]
+        window = getattr(self, "_jig_window", None)
+        job, key = self.job, self.check_key("image")
+        try:
+            _, _, dx, dy = preview_artwork_shift(ref, job, window)
+            if not messagebox.askokcancel(
+                    "Apply pocket artwork offset",
+                    f"Apply X {dx:+g} mm, Y {dy:+g} mm to pocket {index + 1}'s artwork?\n\n"
+                    "The lid position and shared job zero stay in place. You can then confirm the new perimeter trace.",
+                    parent=self.root):
+                return False
+            if (self.job is not job or key != self.check_key("image") or not self.origin_set or
+                    self.status_stale() or not self.last_status or not self.last_status.idle_off or self._picture_job_in_use()):
+                raise ValueError("The placement or controller state changed. Review the new placement and try again.")
+            original, updated, _, _ = preview_artwork_shift(ref, job, window)
+            if Project.read(path) != original:
+                raise ValueError("The saved jig changed. Reopen it before applying this offset.")
+            updated.save(path)
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            messagebox.showinfo("Check jig placement", str(exc), parent=self.root)
+            return False
+        ref.update(key=updated.placement_key(index), commands=command_digest(job))
+        self.saved.pop(self.gen, None)
+        self.completed_checks.clear()
+        if window is not None and window.winfo_exists() and window.file == path:
+            window.project = updated
+            window.refresh(f"Pocket {index + 1} artwork offset saved. Trace its perimeter again.")
+        return True
+
+    def run_perimeter(self, mode, parent=None, require_circle=False):
         if self.layout_pending and not self.gfile:
             self.say("The picture is updating. Choose a check after the preview refreshes.")
             return
         if self.perim_running or jobs.active_runner():
             return
         paths = self.check_paths(mode)
+        if require_circle and mode == "image":
+            paths, guide = self.image_guide()
+            if not paths or not guide.startswith("One circle,"):
+                messagebox.showinfo("Circle unavailable",
+                    guide + "\n\nSet the circle border in Edit pocket, or use Frame artwork for the outline.",
+                    parent=parent or self.root)
+                return
         replay = mode in ("burn", "dry") and self.verified_layout() and bool(self.report["travel"])
         if not paths and not replay:
             self.check_mode = None
@@ -1194,17 +1291,23 @@ class LaserMixin:
         self.preview.redraw()
         if not self.need_connection():
             return
-        if not self._jig_placement_ok((self.source_provenance or {}).get("jig_reference"), self.job):
-            return
-        if mode in ("image", "sticker") and not self.gfile and not self.verified_layout():
+        if mode in ("image", "sticker", "art_circle", "tin_circle") and not self.gfile and not self.verified_layout():
             self.say("Wait for Step 4 to verify the current picture before running Image Trace.", "warn")
             return
         if not self.origin_set or self.status_stale() or not self.last_status or self.last_status.state != "Idle":
             self.say("Set job zero and wait for an idle controller before running the check.", "warn")
             return
+        ref = (self.source_provenance or {}).get("jig_reference")
+        if mode == "image" and ref:
+            from .jig_project import command_digest
+            if command_digest(self.job) != ref["commands"] and not self._apply_jig_artwork_shift(ref):
+                return
+        if not self._jig_placement_ok(ref, self.job):
+            return
         key = self.check_key(mode)
         if not messagebox.askokcancel(
-                CHECK_LABELS[mode], help_text + "\n\nWatch the head. It returns to job zero after the check."):
+                CHECK_LABELS[mode], help_text + "\n\nWatch the head. It returns to job zero after the check.",
+                parent=parent or self.root):
             return
         if not self._jig_placement_ok((self.source_provenance or {}).get("jig_reference"), self.job):
             return
@@ -1226,7 +1329,7 @@ class LaserMixin:
             worker.submit("perimeter", machine.trace_outline, paths, feed, cancel=worker.cancel,
                           shutdown=worker.quit, progress=worker.trace_progress,
                           status=lambda st: self.events.put(("status", st)),
-                          illuminate=mode in ("travel_lit", "image", "sticker"), moves=moves, move_count=count,
+                          illuminate=mode in ("travel_lit", "image", "sticker", "art_circle", "tin_circle"), moves=moves, move_count=count,
                           live_trace=mode == "burn")
         except Exception as exc:
             self.perim_running = False
@@ -1245,7 +1348,7 @@ class LaserMixin:
             self.perim_lbl.configure(text="Stopping the check. Waiting for queued moves to settle...")
 
     # ================================================================ start / monitor
-    def start_engraving(self):
+    def start_engraving(self, parent=None):
         if jobs.active_runner():
             messagebox.showinfo("Busy", "A job is already running.")
             return
@@ -1282,7 +1385,7 @@ class LaserMixin:
                    + self.placement_review_text(job, self.report))
         if self._pair:
             summary += "\n\nPair geometry matches. Keep the same physical zero and lid position for both passes."
-        d = StartDialog(self.root, summary, bool(self.settings.get("pause_between_layers", True)),
+        d = StartDialog(parent or self.root, summary, bool(self.settings.get("pause_between_layers", True)),
                         len(job.passes) > 1).result
         if not d:
             return
@@ -1298,6 +1401,19 @@ class LaserMixin:
         if self._closing:
             return
         descriptor = jobs.read_json(Path(folder) / "job.json", {}) or {}
+        if 'jig_batch' in descriptor:
+            from . import jig_batch
+            try:
+                if not fresh_context:
+                    if self.connection_rebooted or not self.connected or self.status_stale() or not self.last_status:
+                        raise ValueError('Reconnect and verify the original shared jig zero before resuming.')
+                    if problem := jig_batch.resume_problem(jobs.read_json(Path(folder) / "state.json", {}) or {},
+                                                           self.last_status):
+                        raise ValueError(problem)
+                jig_batch.validate(folder, getattr(self, '_jig_window', None), resume=not fresh_context)
+            except Exception as exc:
+                messagebox.showinfo('Check jig batch', str(exc), parent=self.root)
+                return
         if "jig_reference" in descriptor:
             from .picture_jobs import read
             try:
@@ -1333,7 +1449,7 @@ class LaserMixin:
         self.say(f"Job started (background process {pid}). You can close this window; it keeps running.", "ok")
 
     def resume_run(self):
-        if (self.run_state or {}).get("phase") == "stopped":
+        if (self.run_state or {}).get("phase") in ("stopped", "dropout", "fault"):
             self.open_recovery()
         else:
             self.control("resume")

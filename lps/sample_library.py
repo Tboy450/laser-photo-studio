@@ -18,6 +18,23 @@ MATERIALS = ("Tin", "Slate", "Glass", "Wood", "Canvas", "Mylar", "Leather")
 KINDS = {"reference": "Reference", "image": "Image input", "job": "Saved job"}
 PHOTO_ONLY = {".heic", ".heif"}
 CATALOG_SETTING = "project_sample_catalog"
+
+
+def logo_directory(settings):
+    if settings.get('studio_logo_folder'):
+        return Path(settings['studio_logo_folder'])
+    catalog = settings.get(CATALOG_SETTING)
+    return (Path(catalog).parent if catalog else jobs.DATA_DIR) / 'Logos'
+
+
+def folder_logos(settings):
+    folder = logo_directory(settings)
+    if not folder.is_dir():
+        return []
+    return [Entry(str(path), path.stem, '', 'image', path, 'Shared logos',
+                  'Artwork only. Choosing it in the jig retains the selected tin’s print recipe and placement.')
+            for path in sorted(folder.iterdir()) if path.is_file()
+            and path.suffix.lower() in imaging.PICTURE_TYPES and path.suffix.lower() not in PHOTO_ONLY]
 OPEN_HELP = {
     "reference": "Opens in your photo viewer. Your current Studio job stays open.",
     "image": "Opens the picture with your current material and its starting picture adjustments. "
@@ -151,10 +168,11 @@ def read_catalog(path: Path) -> list[Entry]:
 
 
 class SampleLibrary(tk.Toplevel):
-    def __init__(self, app, saved_only=False):
+    def __init__(self, app, saved_only=False, choose_artwork=None):
         super().__init__(app.root)
         self.app = app
-        self.title("Samples & Jobs")
+        self.choose_artwork = choose_artwork
+        self.title("Choose logo · keep this tin's settings" if choose_artwork else "Samples & Jobs")
         self.transient(app.root)
         self.geometry("760x575")
         self.minsize(560, 475)
@@ -182,6 +200,13 @@ class SampleLibrary(tk.Toplevel):
         ttk.Button(bar, text="Reload", command=self.reload).pack(side="right", padx=6)
         self.catalog_label = ttk.Label(box, wraplength=700)
         self.catalog_label.pack(anchor="w", pady=6)
+        search = ttk.Frame(box)
+        search.pack(fill='x', pady=(0, 5))
+        ttk.Label(search, text='Find artwork / project').pack(side='left')
+        self.search = tk.StringVar()
+        ttk.Entry(search, textvariable=self.search).pack(side='left', fill='x', expand=True, padx=6)
+        self.search.trace_add('write', lambda *_: self.refresh())
+        ttk.Button(search, text='Open logo folder', command=self.open_logo_folder).pack(side='right')
 
         listing = ttk.Frame(box)
         listing.pack(fill="both", expand=True)
@@ -211,7 +236,8 @@ class SampleLibrary(tk.Toplevel):
         actions.pack(fill="x")
         self.open_button = ttk.Button(actions, command=self.open_entry)
         self.open_button.pack(side="left")
-        ttk.Button(actions, text="Browse for job file…", command=self.browse_job).pack(side="left", padx=(6, 0))
+        ttk.Button(actions, text="Browse artwork…" if choose_artwork else "Browse for job file…",
+                   command=self.browse_job).pack(side="left", padx=(6, 0))
         self.copy_button = ttk.Button(actions, text="Copy path", command=self.copy_path)
         self.copy_button.pack(side="left", padx=6)
         ttk.Button(actions, text="Close", command=self.destroy).pack(side="right")
@@ -251,6 +277,10 @@ class SampleLibrary(tk.Toplevel):
     def refresh(self):
         self.entries = (self.recent_entries() if self.recent.get() else
                         self.saved_jobs() if self.saved_only.get() else self.catalog_entries)
+        if not self.saved_only.get() and not self.recent.get():
+            self.entries = [*folder_logos(self.app.settings), *self.entries]
+        if self.choose_artwork:
+            self.entries = [entry for entry in self.entries if entry.kind in ('image', 'job')]
         if self.saved_only.get():
             self.entries = [entry for entry in self.entries if entry.kind == "job"]
         self.listing.delete(*self.listing.get_children())
@@ -261,7 +291,9 @@ class SampleLibrary(tk.Toplevel):
             indexed = sorted(indexed, key=lambda item: (item[1].material, item[1].project.casefold(),
                                                         item[1].title.casefold()))
         for i, entry in indexed:
-            if material in ("All materials", entry.material):
+            query = self.search.get().casefold().split()
+            words = f'{entry.title} {entry.project} {entry.material} {entry.notes}'.casefold()
+            if material in ("All materials", entry.material) and all(word in words for word in query):
                 parent = ""
                 if not self.recent.get():
                     key = (entry.material, entry.project)
@@ -276,8 +308,23 @@ class SampleLibrary(tk.Toplevel):
         self.select()
 
     def browse_job(self):
+        if self.choose_artwork:
+            path = filedialog.askopenfilename(parent=self, title='Choose logo artwork',
+                initialdir=logo_directory(self.app.settings),
+                filetypes=[('Artwork or saved Studio job', '*.png *.jpg *.jpeg *.webp *.bmp *.tif *.lpsjob job.json')])
+            if path and self.choose_artwork(Path(path)):
+                self.destroy()
+            return
         if self.app.open_saved_job():
             self.destroy()
+
+    def open_logo_folder(self):
+        try:
+            folder = logo_directory(self.app.settings)
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(folder))
+        except OSError as exc:
+            messagebox.showerror('Logo folder', str(exc), parent=self)
 
     @staticmethod
     def job_date(entry):
@@ -289,7 +336,7 @@ class SampleLibrary(tk.Toplevel):
     def saved_jobs(self):
         entries = [entry for entry in self.catalog_entries if entry.kind == "job"]
         known = {os.path.normcase(str(entry.path)) for entry in entries}
-        for folder in jobs.latest_jobs(100):
+        for folder in jobs.latest_jobs(None):
             path = folder / "job.json"
             if os.path.normcase(str(path)) in known:
                 continue
@@ -349,13 +396,25 @@ class SampleLibrary(tk.Toplevel):
                                           entry.project, entry.notes, str(entry.path))))
             action = {"reference": "View reference photo", "image": "Open source artwork",
                       "job": "Open editable job"}[entry.kind]
-            if not problem and entry.kind != "job" and entry.path.suffix.lower() not in PHOTO_ONLY:
+            thumb = entry.path
+            if entry.kind == 'job':
+                from .picture_jobs import contained
+                info = (jobs.read_json(entry.path, {}) or {}).get('editable_picture') or {}
                 try:
-                    picture = samples.thumbnail(entry.path, (172, 118))
+                    thumb = contained(entry.path.parent, info.get('file', 'picture.png'))
+                except (ValueError, TypeError):
+                    thumb = entry.path
+            if not problem and thumb.suffix.lower() not in (*PHOTO_ONLY, '.json'):
+                try:
+                    picture = samples.thumbnail(thumb, (172, 118))
                     self.photo = ImageTk.PhotoImage(picture)
                     self.preview.configure(image=self.photo)
                 except (OSError, ValueError, RuntimeError):
                     text += "\nPreview unavailable."
+            if self.choose_artwork:
+                action = 'Use this artwork'
+                text = ('Changes the selected tin’s artwork only. Its power, speed, row spacing, print style, '
+                        'picture adjustments, round stock and placement stay in use. Review the new preview.\n\n' + text)
         self.details.configure(state="normal")
         self.details.delete("1.0", "end")
         self.details.insert("1.0", text)
@@ -377,6 +436,10 @@ class SampleLibrary(tk.Toplevel):
         if problem:
             messagebox.showerror("Sample unavailable", problem, parent=self)
             self.refresh()
+            return
+        if self.choose_artwork:
+            if self.choose_artwork(entry.path):
+                self.destroy()
             return
         if entry.kind == "reference":
             try:

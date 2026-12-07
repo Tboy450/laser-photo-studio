@@ -19,6 +19,21 @@ Right-click **`install.ps1`** and choose *Run with PowerShell*. It's safe to run
 
 ## The five steps
 
+### Flush tin jig
+
+Align each tin separately, then **Run jig — all tins** scans the assigned unfinished artwork together as one raster,
+after one start review. It uses the same positioned commands as the individual checked jobs.
+The shared zero is retained throughout. Pause, Resume and Stop control the entire batch; a fault
+does not launch another tin. History retains the completed passes and the exact interrupted pass.
+
+- **Move print** translates the selected print without changing its raster or the other tins.
+- **Artwork circle** shows the placed print's circle. **Tin circle** shows the saved tin diameter and centre.
+  Both remain circles when switching logos. Studio's **Sticker outline** and **Full burn trace** remain distinct.
+- **Save jig** retains all positions, artwork assignments, sizes and offsets. It does not set the machine zero.
+- **Setup → Layers → Run selected tin only** remains available for an individual test.
+
+### Ordinary picture workflow
+
 For a controlled scan-direction comparison, **2 Material → Adjust settings (optional) → Scan direction**
 offers **Alternating rows** (the existing default) or **Left to right only** (returns with the laser off).
 This keeps the same cells, size, power and feed, but takes longer. It is a diagnostic option for comparing

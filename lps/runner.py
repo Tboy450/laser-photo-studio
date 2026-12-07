@@ -18,7 +18,7 @@ from collections import deque
 NL = chr(10)
 from pathlib import Path
 
-from . import jobs, recovery, position_memory, eta, row_recipe
+from . import jobs, recovery, position_memory, eta, row_recipe, jig_batch
 from .machine import (ControllerError, Grbl, LinkError, SerialWire, check_settings, require_off)
 
 
@@ -37,6 +37,10 @@ class Runner:
         if not self.job:
             raise SystemExit(f"no job.json in {folder}")
         self.spec = jobs.read_json(self.folder / "run.json", {}) or {}
+        self.jig_run = bool(self.job.get('jig_batch'))
+        self.jig_prior = None
+        self.jig_stream_started = False
+        self.jig_journal_problem = None
         self.control_queue = jobs.control_queue(self.folder, self.spec)
         self.row_changes = list(self.spec.get("row_changes", []))
         self.original_resume = None
@@ -72,7 +76,8 @@ class Runner:
         self.trace = None         # status-trace.csv: every status report, timestamped
         self.inflight = deque()   # commands handed to the controller and not yet acknowledged, oldest first
         self.memory = position_memory.PositionMemory(self.spec.get("position_memory_path") or
-                                                     self.folder / "position-memory.json")
+            self.folder / "position-memory.json",
+            write_error=self.jig_journal_write_failed if self.jig_run else None)
         m = self.job["material"]
         self.hop = int(m.get("hop_feed", 3000))
         self.env = self.job.get("envelope")
@@ -90,6 +95,14 @@ class Runner:
                           port=self.spec.get("port"), demo=bool(self.spec.get("demo")))
 
     # ---------------------------------------------------------------- bookkeeping
+    def jig_journal_write_failed(self, error):
+        if not self.jig_stream_started:
+            raise error
+        if self.jig_journal_problem is None:
+            self.log(f"Position journal unavailable. Finishing buffered jig rows and saving the stop with the run: {error}")
+            self.jig_journal_problem = str(error)
+        self.stop_req = True
+
     def log(self, msg: str):
         line = f"{dt.datetime.now():%H:%M:%S} {msg}"
         try:
@@ -387,7 +400,8 @@ class Runner:
         if self.wire is None:
             if self.spec.get("demo"):
                 from .fakegrbl import FakeController, FakeWire
-                ctrl = FakeController(speedup=float(self.spec.get("demo_speed", 25.0)))
+                ctrl = FakeController(speedup=float(self.spec.get("demo_speed", 25.0)),
+                                      report="MPos" if self.jig_run else "WPos")
                 ctrl.take_output()
                 ds = self.spec.get("demo_state") or {}
                 ctrl.phys, ctrl.morg, ctrl.wco = (list(ds.get(k, [0.0, 0.0])) for k in ("phys", "morg", "wco"))
@@ -416,9 +430,25 @@ class Runner:
         require_off(self.g, 0)
         self.g.command("G21 G90 G94 G54 M5 S0")
         st = self.wait_idle(25)
+        if self.jig_run:
+            deadline = time.monotonic() + 2
+            while (st.wco is None or st.mpos is None or st.wpos is None) and time.monotonic() < deadline:
+                time.sleep(.05)
+                st = self.g.query_status()
+            if self.g.reset_seen or not st.idle_off or not (st.wco and st.mpos and st.wpos):
+                raise ControllerError('Could not verify the shared jig zero before motion.')
+            if self.jig_prior and (problem := jig_batch.resume_problem(self.jig_prior, st)):
+                raise ControllerError(problem)
+            self.state['jig_frame'] = list(st.wco)
+            self.log(f"Jig shared offset {st.wco}; machine position {st.mpos}; work position {st.wpos}.")
         self.memory.arm(st, self.spec.get("setup_context") or dict(job_folder=str(self.folder)))
 
     def load_passes(self):
+        if 'jig_batch' in self.job:
+            previous = jobs.read_json(self.folder / 'state.json', {}) or {}
+            if previous.get('phase') == 'complete':
+                raise ControllerError('This jig run is already complete. Create a new batch for fresh tins.')
+            jig_batch.validate(self.folder, resume=True)
         out = []
         for p in self.job["passes"]:
             f = self.folder / p["file"]
@@ -519,7 +549,7 @@ class Runner:
             self.watch()
             if i >= len(items) and not g.pending:
                 return "done"
-            if stop_after and not armed and not g.pending:
+            if stop_after and not self.paused and not armed and not g.pending:
                 nxt = next((bi for _, bi in items[i:] if bi is not None), len(body))
                 return f"stop:{nxt}"
             self.save()
@@ -597,6 +627,20 @@ class Runner:
         try:
             self.acquire_lock()
             keep_awake(True)
+            if self.jig_run:
+                previous = jobs.read_json(self.folder / 'state.json', {}) or {}
+                if self.spec.get('continuation') or self.spec.get('start_index', 0):
+                    problem = jig_batch.resume_problem(previous)
+                    if not problem and any(self.spec.get(key) != previous['resume'].get(key)
+                                           for key in ('start_pass', 'start_index', 'lead', 'expected_start')):
+                        problem = 'The requested commands differ from the verified jig checkpoint.'
+                    if problem:
+                        self.log(f'Jig resume refused: {problem}')
+                        return 'fault'
+                    self.jig_prior = previous
+                elif previous:
+                    self.log('Jig start refused: this record already contains a print attempt.')
+                    return 'fault'
             bodies = self.load_passes()
             self.connect()
             self.original_resume = None
@@ -624,6 +668,7 @@ class Runner:
                 self.dwell_pass, self.crawl_pass = kind == "dwell", kind == "crawl"
                 self.inflight.clear()
                 self.phase("running", f"{p['title']} ({pi + 1} of {n}) running.")
+                self.jig_stream_started = self.jig_run
                 res = self.stream(items, body)
                 if res == "estop":
                     return self.finish_estop(bodies)
@@ -635,11 +680,16 @@ class Runner:
                     point = self.last_xy or self.park_xy
                     self.state["resume"] = recovery.resume_spec(body, pi, idx, point, self.hop)
                     self.state["resume"]["kept_position"] = True
+                    if self.jig_run and settled.idle_off and not self.g.reset_seen and jig_batch.same_xy(
+                            settled.wco, self.state.get('jig_frame')) and jig_batch.same_xy(settled.wpos, point):
+                        self.state['resume']['jig_clean_stop'] = True
                     check = row_recipe.checkpoint(self.job, body, idx, point, settled, self.row_changes)
                     if check:
                         self.state["resume"]["row_checkpoint"] = check
                     self.phase("stopped", f"Stopped after a row in {p['title']}. Position kept, laser off. "
-                                          "Resume will continue with the next row.")
+                                          "Resume will continue with the next row." +
+                                          (" The position journal could not be saved; this run holds the verified stop."
+                                           if self.jig_journal_problem else ""))
                     return "stopped"
                 idle = self.wait_idle(300)
                 self.pass_ended("complete", idle.at)
@@ -658,8 +708,14 @@ class Runner:
             self.phase("complete", "Finished! Laser off, head parked at the start point.")
             return "complete"
         except LinkError as e:
+            if self.jig_prior and not self.jig_stream_started:
+                self.log(f'Jig resume did not start: {e}')
+                return "dropout"
             return self.dropout(str(e), bodies)
         except ControllerError as e:
+            if self.jig_prior and not self.jig_stream_started:
+                self.log(f'Jig resume did not start: {e}')
+                return "fault"
             return self.fault(str(e), bodies)
         except Exception as e:  # pragma: no cover - unexpected bug: stop the laser and record
             self.log(traceback.format_exc())
@@ -682,7 +738,10 @@ class Runner:
             keep_awake(False)
             self.active_mark = None
             try:
-                self.save(force=True)
+                if self.jig_prior and not self.jig_stream_started:
+                    jobs.write_json(self.folder / "state.json", self.jig_prior)
+                elif not (self.jig_run and self.state['phase'] == 'starting'):
+                    self.save(force=True)
             except OSError as e:
                 self.log(f"Final progress record could not be saved: {e}")
 

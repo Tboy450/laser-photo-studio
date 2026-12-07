@@ -177,6 +177,30 @@ def circular_image_guide(job, border="", partner=None):
     return [path + path[:1]], f"One circle, {diameter:.2f} mm diameter, center X {cx:.2f} Y {cy:.2f} mm. Based on {source}."
 
 
+def jig_artwork_circle(job, border="", partner=None):
+    """The jig circle never silently becomes a sticker/rectangle on another logo."""
+    paths, message = circular_image_guide(job, border, partner)
+    if message.startswith('One circle,') or not paths:
+        return paths, message
+    # No outer ring: use one circle centred on the placed image, enclosing its
+    # powered cell edges. The print commands and the stock are unchanged.
+    g = job.geom
+    cx, cy = (g.x0+g.x1)/2, (g.y0+g.yt)/2
+    points = [point for layer in (job, partner) if layer is not None
+              for path in layer.trace_paths() for point in path]
+    if not points:
+        return [], 'No powered artwork to frame.'
+    radius = max(math.hypot(x-cx, y-cy) for x,y in points)
+    return circle_path(cx, cy, radius), (f'Artwork circle, {2*radius:.2f} mm diameter, '
+        f'center X {cx:.2f} Y {cy:.2f} mm. Encloses the powered artwork; blank areas are crossed.')
+
+
+def circle_path(cx, cy, radius):
+    n = 4 * max(8, math.ceil(math.pi * math.sqrt(radius / 0.05) / 4))
+    points = [(cx+radius*math.cos(math.tau*i/n), cy+radius*math.sin(math.tau*i/n)) for i in range(n)]
+    return [points + points[:1]]
+
+
 def image_edge_feedback(job, paths, *, circle_guide=True):
     """Compare planned marks to the alignment guide; distinguish clipping before output."""
     messages = []

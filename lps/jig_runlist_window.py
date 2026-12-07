@@ -26,7 +26,6 @@ class RunListWindow(tk.Toplevel):
         self.summary = tk.StringVar(value="Create a new batch for fresh tins, or open an existing list to continue.")
         ttk.Label(body, textvariable=self.summary, wraplength=670).pack(anchor="w", pady=5)
         table = ttk.Frame(body)
-        table.pack(fill="both", expand=True)
         self.rows = ttk.Treeview(table, show="headings", columns=("pocket", "layer", "name", "state"), selectmode="browse")
         for key, title, width in (("pocket","Pocket",55), ("layer","Layer",50),
                                   ("name","Saved job",275), ("state","Run status",165)):
@@ -37,12 +36,13 @@ class RunListWindow(tk.Toplevel):
         scroll.pack(side="right", fill="y")
         self.rows.pack(fill="both", expand=True)
         actions = ttk.Frame(body)
-        actions.pack(fill="x", pady=(6,0))
+        actions.pack(side="bottom", fill="x", pady=(6,0))
         ttk.Button(actions,text="Open next ready layer in Check",command=lambda: self.prepare(True)).pack(side="left")
         ttk.Button(actions,text="Open selected in Check",command=lambda: self.prepare(False)).pack(side="left",padx=4)
         ttk.Button(actions,text="View run record",command=self.view_record).pack(side="left")
         self.note = tk.StringVar(value="Each layer opens in Studio's normal Check tab. Start it from Laser when ready.")
-        ttk.Label(body,textvariable=self.note,wraplength=675,justify="left").pack(anchor="w",pady=(5,0))
+        ttk.Label(body,textvariable=self.note,wraplength=675,justify="left").pack(side="bottom",anchor="w",pady=(5,0))
+        table.pack(fill="both", expand=True)
         # Only look for lists alongside this jig, and verify their exact jig path before adopting one.
         files = sorted(jig.file.parent.glob("*.lpsrunlist"), key=lambda p:p.stat().st_mtime_ns, reverse=True)
         for file in files:
@@ -100,6 +100,7 @@ class RunListWindow(tk.Toplevel):
     def refresh(self):
         if not self.batch:
             return
+        self.jig.batch = self.batch
         try:
             project = Project.read(self.batch.jig)
             self.records = self.batch.records()

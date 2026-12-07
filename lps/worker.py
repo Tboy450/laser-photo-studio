@@ -69,7 +69,7 @@ class MachineWorker(threading.Thread):
         try:
             if self.demo:
                 from .fakegrbl import FakeController, FakeWire
-                self.ctrl = FakeController(speedup=25.0)
+                self.ctrl = FakeController(speedup=25.0, report="MPos")
                 self.ctrl.take_output()
                 for k in ("phys", "morg", "wco"):
                     if k in self.demo_state:

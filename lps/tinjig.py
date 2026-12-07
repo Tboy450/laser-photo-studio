@@ -55,6 +55,9 @@ class Slot:
     enabled: bool = True
     done: bool = False              # burned in this layout run; a done tin can't be nudged
     rot: int = 0                    # this tin's own picture turn, quarter turns (separate from the scan direction)
+    image_dx: float = 0.0           # rigid print alignment in machine X, from the nominal pocket
+    image_dy: float = 0.0           # artwork correction in machine Y, relative to the measured lid
+    circle_border: str = ""         # blank uses the guide saved with the assigned job
 
 
 @dataclass
@@ -89,10 +92,17 @@ class Layout:
         if positions != {(r, c) for r in range(self.rows) for c in range(self.cols)}:
             raise ValueError("Each pocket must occupy a distinct row and column in the layout.")
         if any(not math.isfinite(v) for v in (self.group_dx, self.group_dy, self.stagger_x,
-                *(value for s in self.slots for value in (s.dx, s.dy)))):
+                *(value for s in self.slots for value in (s.dx, s.dy, s.image_dx, s.image_dy)))):
             raise ValueError("Pocket and group offsets must be finite distances.")
         if any(type(s.rot) is not int or not 0 <= s.rot <= 3 for s in self.slots):
             raise ValueError("Picture orientation must be a quarter turn.")
+        for slot in self.slots:
+            if not isinstance(slot.circle_border, str):
+                raise ValueError("Circle border must be a distance in millimetres.")
+            if slot.circle_border:
+                border = float(slot.circle_border)
+                if not math.isfinite(border) or border < 0:
+                    raise ValueError("Enter a non-negative circle border in millimetres.")
 
     # ---------------------------------------------------------------- geometry
     def base(self, i: int) -> tuple:
@@ -142,7 +152,12 @@ class Layout:
 
     # ---------------------------------------------------------------- saving
     def to_dict(self) -> dict:
-        return dataclasses.asdict(self)
+        data = dataclasses.asdict(self)
+        for slot in data["slots"]:
+            for key in ("image_dx", "image_dy", "circle_border"):
+                if not slot[key]:
+                    del slot[key]
+        return data
 
     @staticmethod
     def from_dict(d: dict) -> "Layout":
@@ -229,6 +244,11 @@ def tin_piece(layout: Layout, i: int, piece: dict) -> dict:
     if not layout.slots[i].enabled:
         raise ValueError(f"Tin {i + 1} is switched off in this layout.")
     cx, cy = layout.centre(i)
+    # The jig is a placement reference, not a second clipping stencil. Align the
+    # already-sized print (including its printable face/keep-outs) to the real
+    # tin without re-rasterizing it against the nominal pocket centre.
+    cx += layout.slots[i].image_dx
+    cy += layout.slots[i].image_dy
     pc = copy.deepcopy(piece)
     w, h = float(pc["w"]), float(pc["h"])
     zero = "tin 1's centre" if layout.zero == "slot1" else "the layout centre"

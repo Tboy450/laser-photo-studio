@@ -37,16 +37,25 @@ def matches(st, saved, tolerance=.011):
 
 
 class PositionMemory:
-    def __init__(self, path):
+    def __init__(self, path, write_error=None):
         self.path = Path(path)
         self.data = jobs.read_json(self.path, {}) or {}
         self.enabled = False
         self.next_save = 0.0
+        self.write_error = write_error
 
     def save(self, force=False):
         if not force and time.monotonic() < self.next_save:
             return
         self.next_save = time.monotonic() + .25
+        try:
+            self._write()
+        except OSError as exc:
+            if self.write_error is None:
+                raise
+            self.write_error(exc)
+
+    def _write(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.data.update(version=1, updated=time.time())
         # Unique temporary names also tolerate an old UI and runner shutting down
@@ -57,7 +66,16 @@ class PositionMemory:
                 json.dump(self.data, f, indent=1)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp, self.path)
+            # Windows can briefly deny replacement while another Studio window
+            # is reading the journal. Keep the old record until a write succeeds.
+            for delay in (.01, .02, .04, None):
+                try:
+                    os.replace(tmp, self.path)
+                    break
+                except PermissionError as exc:
+                    if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                        raise
+                    time.sleep(delay)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
