@@ -1,5 +1,6 @@
 """Pocket placement and motion review for the tin jig, entirely offline."""
 import copy
+import math
 import queue
 import threading
 from functools import lru_cache
@@ -180,14 +181,20 @@ class JigWindow(tk.Toplevel):
         x,y = layout.centre(self.index)
         fields = [("enabled", "Include this pocket in the layout", slot.enabled, "bool"),
                   ("x","Pocket centre X from jig zero (mm)",x,"float"),("y","Pocket centre Y from jig zero (mm)",y,"float"),
+                  ("image_dx", "Artwork offset X (mm)", slot.image_dx, "float"),
+                  ("image_dy", "Artwork offset Y (mm)", slot.image_dy, "float"),
                   ("angle","Picture clockwise (degrees)",90*layout.rotation(self.index),["0","90","180","270"])]
-        values = FormDialog(self,"Edit pocket",fields,intro="These coordinates and orientation apply to every layer in this pocket.").result
+        values = FormDialog(self,"Edit pocket",fields,
+            intro="Artwork offsets shift every layer in this pocket. The lid centre and shared zero stay in place.").result
         if values:
             try:
                 angle=int(values["angle"])
                 if angle not in (0,90,180,270):
                     raise ValueError("Use 0, 90, 180 or 270 degrees.")
+                if not all(math.isfinite(values[key]) for key in ("image_dx", "image_dy")):
+                    raise ValueError("Enter finite artwork offsets.")
                 layout.nudge([self.index],values["x"]-x,values["y"]-y)
+                slot.image_dx, slot.image_dy = values["image_dx"], values["image_dy"]
                 slot.enabled = values["enabled"]
                 slot.rot = (angle//90 - (layout.rotation(self.index)-slot.rot)) % 4
                 self.changed()
@@ -283,7 +290,9 @@ class JigWindow(tk.Toplevel):
         layout = self.project.layout
         datum = "pocket 1" if layout.zero == "slot1" else "jig centre"
         state = "" if layout.slots[self.index].enabled else " (off)"
-        self.pocket_label.set(f"Pocket {self.index+1}{state} · X {x:g}, Y {y:g} mm from {datum} · picture {90*layout.rotation(self.index)}°")
+        slot = layout.slots[self.index]
+        self.pocket_label.set(f"Pocket {self.index+1}{state} · X {x:g}, Y {y:g} mm from {datum} · picture {90*layout.rotation(self.index)}°"
+                              f" · artwork offset {slot.image_dx:+g}, {slot.image_dy:+g} mm")
         if message:
             self.status.set(message)
         self.draw()

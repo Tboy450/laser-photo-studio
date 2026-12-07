@@ -55,6 +55,8 @@ class Slot:
     enabled: bool = True
     done: bool = False              # burned in this layout run; a done tin can't be nudged
     rot: int = 0                    # this tin's own picture turn, quarter turns (separate from the scan direction)
+    image_dx: float = 0.0           # artwork correction in machine X, relative to the measured lid
+    image_dy: float = 0.0           # artwork correction in machine Y, relative to the measured lid
 
 
 @dataclass
@@ -89,7 +91,7 @@ class Layout:
         if positions != {(r, c) for r in range(self.rows) for c in range(self.cols)}:
             raise ValueError("Each pocket must occupy a distinct row and column in the layout.")
         if any(not math.isfinite(v) for v in (self.group_dx, self.group_dy, self.stagger_x,
-                *(value for s in self.slots for value in (s.dx, s.dy)))):
+                *(value for s in self.slots for value in (s.dx, s.dy, s.image_dx, s.image_dy)))):
             raise ValueError("Pocket and group offsets must be finite distances.")
         if any(type(s.rot) is not int or not 0 <= s.rot <= 3 for s in self.slots):
             raise ValueError("Picture orientation must be a quarter turn.")
@@ -142,7 +144,12 @@ class Layout:
 
     # ---------------------------------------------------------------- saving
     def to_dict(self) -> dict:
-        return dataclasses.asdict(self)
+        data = dataclasses.asdict(self)
+        for slot in data["slots"]:
+            for axis in ("image_dx", "image_dy"):
+                if not slot[axis]:
+                    del slot[axis]
+        return data
 
     @staticmethod
     def from_dict(d: dict) -> "Layout":

@@ -1,6 +1,7 @@
 """A local jig plan refers to checked Studio jobs. No controller is acquired here."""
 from __future__ import annotations
 
+import copy
 import json
 import math
 import hashlib
@@ -17,11 +18,11 @@ def command_digest(job):
     return hashlib.sha256(json.dumps(body, separators=(",", ":")).encode()).hexdigest()
 
 
-def rotated_placement(source, placement, rotation):
+def rotated_placement(source, placement, rotation, slot):
     dx, dy = placement.get("dx", 0), placement.get("dy", 0)
     for _ in range(rotation):
         dx, dy = dy, -dx
-    result = dict(placement, dx=dx, dy=dy)
+    result = dict(placement, dx=dx + slot.image_dx, dy=dy + slot.image_dy)
     if rotation % 2 and placement.get("art_w"):
         if placement["fit"] in ("whole", "art-exact", "saved-whole"):
             result["art_w"] = source.geom.art_h
@@ -107,7 +108,7 @@ class Project:
             raw, _, source, _, look, placement, provenance = read(item)
             piece = tinjig.tin_piece(self.layout, index, source.piece)
             rotation = self.layout.rotation(index)
-            positioned = rotated_placement(source, placement, rotation)
+            positioned = rotated_placement(source, placement, rotation, self.layout.slots[index])
             image = imaging.orient(raw, rotation, False)
             job = planner.build_job(image, source.material, planner.Placement(piece, **positioned), look,
                                     name=f"Pocket {index + 1} - {source.name}", legacy_round_margins=True)
@@ -116,7 +117,7 @@ class Project:
                 raise ValueError("Turning this image changes its raster size. Review its rotated size in Studio first.")
             if not rotation and (len(job.passes) != len(source.passes) or any(
                     not np.array_equal(a.cells, b.cells) for a, b in zip(job.passes, source.passes))):
-                raise ValueError("Placement changed the verified burn map. Check the source size and pocket.")
+                raise ValueError("Placement changed the verified burn map. Check the artwork offset and usable lid face.")
             planner.compile_job(job)
             report = verify.verify_job(job)
             if not report["ok"] or not report["locations"]:
@@ -132,6 +133,8 @@ class Project:
         slot = self.layout.slots[index]
         values = [self.layout.zero, self.layout.centre(index), self.layout.rotation(index),
                   slot.enabled, slot.done, [vars(item) for item in self.layers.get(index, [])]]
+        if slot.image_dx or slot.image_dy:
+            values.append([slot.image_dx, slot.image_dy])
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
     def prepare(self, path, index, layer_number, *, run_list=None):
@@ -156,7 +159,7 @@ class Project:
         if run_list is not None:
             ref.update(run_list=run_list, layer_digest=layer.digest)
         return jobs.save_job(job, report, picture=image, extra=dict(
-            placement=rotated_placement(source, placement, rotation), look=look,
+            placement=rotated_placement(source, placement, rotation, layout.slots[index]), look=look,
             keep_proportions=provenance["keep_proportions"],
             image_perimeter_border_mm=provenance["image_perimeter_border_mm"],
             pair_check_required=bool(provenance.get("pair_check_required") and len(self.layers[index]) < 2),
@@ -185,3 +188,41 @@ def validate_placement(ref, job, window=None, resume_folder=None):
         layer.verify_files()
     if command_digest(job) != ref["commands"]:
         raise ValueError("The checked commands differ from the saved pocket. Update the source layer in Tin jig.")
+
+
+def preview_artwork_shift(ref, job, window=None):
+    """Rebuild a proposed artwork-only change using the saved pocket and layer."""
+    path, index = Path(ref["file"]), ref["pocket"]
+    project = Project.read(path)
+    if window is not None and window.winfo_exists() and window.file == path and window.dirty:
+        raise ValueError("Save your edits in Flush tin jig before applying this artwork offset.")
+    slot = project.layout.slots[index]
+    if slot.done or not slot.enabled or len(project.layers.get(index, [])) != 1:
+        raise ValueError("This shortcut is available for an unfinished pocket with one assigned layer. Review the pocket in Flush tin jig.")
+    original = project.check(index)[0][0]
+    validate_placement(ref, original, window)
+    for run_file in jobs.JOBS_DIR.glob("*/run.json"):
+        prior = (jobs.read_json(run_file.parent / "job.json", {}) or {}).get("jig_reference") or {}
+        run = jobs.read_json(run_file, {}) or {}
+        if prior.get("file") == ref["file"] and prior.get("pocket") == index and run.get("demo") is not True:
+            raise ValueError("This pocket has a recorded run. Review its history before changing its alignment.")
+
+    dx = round(job.geom.x0 - original.geom.x0, 6)
+    dy = round(job.geom.yt - original.geom.yt, 6)
+    if not (dx or dy):
+        raise ValueError("Only an artwork position change can be applied here. Review the edited settings in Flush tin jig.")
+    updated = copy.deepcopy(project)
+    moved = updated.layout.slots[index]
+    moved.image_dx = round(slot.image_dx + dx, 6)
+    moved.image_dy = round(slot.image_dy + dy, 6)
+    candidate, report, _ = updated.check(index)[0]
+    x0, y0, x1, y1 = report["travel"]
+    tw, th = tinjig.CONTROLLER_TRAVEL
+    if max(0, x1) - min(0, x0) > tw or max(0, y1) - min(0, y0) > th:
+        raise ValueError("This artwork shift exceeds the controller travel from jig zero.")
+    if (candidate.material != job.material or json.dumps(candidate.piece, sort_keys=True) != json.dumps(job.piece, sort_keys=True)
+            or command_digest(candidate) != command_digest(job)):
+        raise ValueError("The edit also changes the print setup. Review the job in Flush tin jig.")
+    if any(not np.array_equal(a.cells, b.cells) for a, b in zip(candidate.passes, original.passes)):
+        raise ValueError("This artwork shift changes the verified marks. Check the usable lid face before applying it.")
+    return project, updated, dx, dy

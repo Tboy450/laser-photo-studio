@@ -1170,6 +1170,37 @@ class LaserMixin:
             messagebox.showinfo("Check jig placement", str(exc), parent=self.root)
             return False
 
+    def _apply_jig_artwork_shift(self, ref):
+        from .jig_project import Project, command_digest, preview_artwork_shift
+        path, index = Path(ref["file"]), ref["pocket"]
+        window = getattr(self, "_jig_window", None)
+        job, key = self.job, self.check_key("image")
+        try:
+            _, _, dx, dy = preview_artwork_shift(ref, job, window)
+            if not messagebox.askokcancel(
+                    "Apply pocket artwork offset",
+                    f"Apply X {dx:+g} mm, Y {dy:+g} mm to pocket {index + 1}'s artwork?\n\n"
+                    "The lid position and shared job zero stay in place. You can then confirm the new perimeter trace.",
+                    parent=self.root):
+                return False
+            if (self.job is not job or key != self.check_key("image") or not self.origin_set or
+                    self.status_stale() or not self.last_status or not self.last_status.idle_off or self._picture_job_in_use()):
+                raise ValueError("The placement or controller state changed. Review the new placement and try again.")
+            original, updated, _, _ = preview_artwork_shift(ref, job, window)
+            if Project.read(path) != original:
+                raise ValueError("The saved jig changed. Reopen it before applying this offset.")
+            updated.save(path)
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as exc:
+            messagebox.showinfo("Check jig placement", str(exc), parent=self.root)
+            return False
+        ref.update(key=updated.placement_key(index), commands=command_digest(job))
+        self.saved.pop(self.gen, None)
+        self.completed_checks.clear()
+        if window is not None and window.winfo_exists() and window.file == path:
+            window.project = updated
+            window.refresh(f"Pocket {index + 1} artwork offset saved. Trace its perimeter again.")
+        return True
+
     def run_perimeter(self, mode):
         if self.layout_pending and not self.gfile:
             self.say("The picture is updating. Choose a check after the preview refreshes.")
@@ -1194,13 +1225,18 @@ class LaserMixin:
         self.preview.redraw()
         if not self.need_connection():
             return
-        if not self._jig_placement_ok((self.source_provenance or {}).get("jig_reference"), self.job):
-            return
         if mode in ("image", "sticker") and not self.gfile and not self.verified_layout():
             self.say("Wait for Step 4 to verify the current picture before running Image Trace.", "warn")
             return
         if not self.origin_set or self.status_stale() or not self.last_status or self.last_status.state != "Idle":
             self.say("Set job zero and wait for an idle controller before running the check.", "warn")
+            return
+        ref = (self.source_provenance or {}).get("jig_reference")
+        if mode == "image" and ref:
+            from .jig_project import command_digest
+            if command_digest(self.job) != ref["commands"] and not self._apply_jig_artwork_shift(ref):
+                return
+        if not self._jig_placement_ok(ref, self.job):
             return
         key = self.check_key(mode)
         if not messagebox.askokcancel(

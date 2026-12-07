@@ -64,6 +64,87 @@ class JigProjectTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"do not register"):
             self.project.check(4)
 
+    def test_artwork_offset_keeps_lid_and_zero_and_expires_only_its_old_job(self):
+        project = self.project
+        layer = self.source("shared-art")
+        project.layers = {0: [layer], 4: [layer]}
+        saved = self.root / "carton.lpsjig"
+        project.save(saved)
+        self.assertNotIn("image_dx", jobs.read_json(saved)["layout"]["slots"][4])
+        with patch.object(jobs, "JOBS_DIR", self.root / "placed"):
+            original_folder = project.prepare(saved, 4, 0)
+        _, _, original, _, _, _, original_meta = picture_jobs.read(original_folder)
+        other_key = project.placement_key(0)
+        lid_centre = project.layout.centre(4)
+
+        slot = project.layout.slots[4]
+        slot.image_dx, slot.image_dy = .3, -.45
+        project.save(saved)
+        reopened = jig_project.Project.read(saved)
+        self.assertEqual(reopened.layout.centre(4), lid_centre)
+        self.assertEqual(reopened.layout.centre(0), (0., 0.))
+        self.assertEqual(reopened.placement_key(0), other_key)
+        with self.assertRaisesRegex(ValueError, "saved pocket changed"):
+            jig_project.validate_placement(original_meta["jig_reference"], original)
+        with patch.object(jobs, "JOBS_DIR", self.root / "placed"):
+            shifted_folder = reopened.prepare(saved, 4, 0)
+        _, _, shifted, _, _, _, meta = picture_jobs.read(shifted_folder)
+        jig_project.validate_placement(meta["jig_reference"], shifted)
+        self.assertEqual(shifted.geom.piece_rect, original.geom.piece_rect)
+        self.assertEqual(shifted.material, original.material)
+        self.assertAlmostEqual(shifted.geom.x0 - original.geom.x0, .3)
+        self.assertAlmostEqual(shifted.geom.yt - original.geom.yt, -.45)
+        np.testing.assert_array_equal(shifted.passes[0].cells, original.passes[0].cells)
+
+    def test_image_perimeter_offers_and_saves_only_the_selected_artwork_shift(self):
+        from lps import machine
+        project = self.project
+        layer = self.source("poster")
+        project.layers = {0: [layer], 4: [layer]}
+        jig_file = self.root / "tray.lpsjig"
+        project.save(jig_file)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with patch.object(jobs, "JOBS_DIR", self.root / "prepared"), patch.object(
+                    jobs, "LOCK_FILE", self.root / "lock"), patch.object(
+                    machine.SerialWire, "open", side_effect=AssertionError("No serial access")):
+                folder = project.prepare(jig_file, 4, 0)
+                app = App(root, SimpleNamespace(demo=False, picture=None, perimeter=None))
+                self.assertTrue(app.open_saved_job(folder))
+                app.goto(4)
+                root.update()
+                app.origin_set = True
+                app.last_status = machine.parse_status("<Idle|WPos:0,0,0|FS:0,0>")
+                app.nudge_step.set("0.5")
+                app.nudge(0, -1)
+                deadline = time.monotonic() + 5
+                while not app.verified_layout() and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(.01)
+                self.assertTrue(app.verified_layout(), app.layout_error)
+                origin_count = app.origin_count
+                with patch.object(app, "need_connection", return_value=True), patch.object(
+                        app, "status_stale", return_value=False), patch("tkinter.messagebox.askokcancel",
+                        side_effect=[False, True, False]) as confirm:
+                    app.run_perimeter("image")
+                    self.assertEqual(jig_project.Project.read(jig_file), project)
+                    app.run_perimeter("image")
+                self.assertEqual(confirm.call_count, 3)
+                self.assertEqual(confirm.call_args_list[0].args[0], "Apply pocket artwork offset")
+                self.assertEqual(confirm.call_args_list[2].args[0], "Image perimeter")
+                saved = jig_project.Project.read(jig_file)
+                self.assertEqual(saved.layout.slots[4].image_dy, -.5)
+                self.assertEqual(saved.layout.centre(4), project.layout.centre(4))
+                self.assertEqual(saved.placement_key(0), project.placement_key(0))
+                self.assertEqual(app.origin_count, origin_count)
+                self.assertFalse(app.perim_running)
+                jig_project.validate_placement(app.source_provenance["jig_reference"], app.job)
+        finally:
+            for event in root.tk.call("after", "info"):
+                root.tk.call("after", "cancel", event)
+            root.destroy()
+
     def test_stagger_and_rejected_multi_nudge_do_not_move_neighbours(self):
         lay=self.project.layout
         lay.stagger_x=6
