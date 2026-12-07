@@ -75,6 +75,22 @@ class RunList:
         for run in jobs.JOBS_DIR.glob("*/run.json"):
             folder = run.parent
             doc = jobs.read_json(folder / "job.json", {}) or {}
+            bundle = doc.get('jig_batch')
+            if bundle and bundle.get('batch') == self.batch:
+                spec = jobs.read_json(run, {}) or {}
+                state = jobs.read_json(folder / 'state.json', {}) or {}
+                if spec.get('demo') is True or state.get('demo') is True:
+                    continue
+                for e in bundle['entries']:
+                    idx = e['row']
+                    if not 0 <= idx < len(self.entries) or self.entries[idx].digest != e['digest']:
+                        continue
+                    done = set(e['passes']).issubset(state.get('completed', [])) and state.get('demo') is False
+                    phase = 'complete' if done else state.get('phase', 'unconfirmed')
+                    prior = found.get(idx)
+                    if not prior or prior[0] != 'complete' and (phase == 'complete' or prior[1].name < folder.name):
+                        found[idx] = phase, folder, e['key']
+                continue
             ref = doc.get("jig_reference") or {}
             tag = ref.get("run_list") or {}
             if tag.get("batch") != self.batch:

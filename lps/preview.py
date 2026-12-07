@@ -652,6 +652,10 @@ class PreviewPanel(ttk.Frame):
                 items.append(("dot", COLORS["bad"], "burn-in-place spot: laser on, standing still, for the time shown"))
         if app.check_mode == "image":
             items.append(("line", COLORS["art"], "image alignment perimeter · one lap"))
+        elif app.check_mode == "art_circle":
+            items.append(("line", COLORS["art"], "artwork circle · placed print size and centre · 1%"))
+        elif app.check_mode == "tin_circle":
+            items.append(("line", COLORS["art"], "tin circle · saved outside diameter and tin centre · 1%"))
         elif app.check_mode == "sticker":
             items.append(("line", COLORS["art"], "outside of the powered artwork"))
         elif app.check_mode == "stock":

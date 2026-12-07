@@ -264,10 +264,16 @@ which of these applies right now.
    tin. It translates the printable face and no-burn areas with the print, without cropping or changing its dots.
    The nominal pocket reference, other tins and shared zero stay fixed. Jog laser head moves the machine;
    Use head as tin centre records that tin's actual centre relative to Tin 1 without resetting shared zero.
-3. Choose Circle or Artwork beside Check perimeter. Circle checks the circular alignment guide;
-   Artwork checks the actual individual outlines. Then click Check perimeter.
-4. Run selected tin opens the ordinary Start review. Progress, Pause, Resume and Stop are on the jig screen.
+3. Artwork circle checks the print's circle at its saved size and placement. Tin circle checks the saved
+   outside diameter and tin centre. Both remain circles for every logo. Sticker outline and Full burn trace
+   remain separate checks in Studio; neither is substituted for a circle.
+4. Run jig — all tins opens one Start review, then prints every assigned unfinished tin in order.
+   Progress, Pause, Resume and Stop are on the jig screen. A stop or fault halts the remaining tins too.
+   Resume continues that same run; it does not restart the completed tins.
    Next tin selects another unfinished tin; it does not move or start anything.
+
+Save jig retains every tin position, print offset, size, orientation and source assignment. It does not
+set or reset the controller's shared zero. Setup → Layers retains Run selected tin only for an individual test.
 
 Choose logo uses the shared Samples & Jobs library and Logos folder. It replaces artwork while retaining the selected
 tin's recipe and placement. Image width includes padding and resizes proportionally; the round stock stays round.

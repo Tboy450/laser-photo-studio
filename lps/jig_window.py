@@ -13,7 +13,7 @@ from PIL import Image, ImageTk
 
 from . import jig_project, jobs, outlines, simulate, tinjig
 from .jig_runlist import RunList
-from .dialogs import FormDialog
+from .dialogs import FormDialog, StartDialog
 
 
 class JigWindow(tk.Toplevel):
@@ -41,7 +41,7 @@ class JigWindow(tk.Toplevel):
                                          "Use Flush spacing to enter another diameter.")
         self.pocket_label = tk.StringVar()
         self.map_mode = tk.StringVar(value="Image circle")
-        ttk.Label(self, text="Select a tin → position its print → check perimeter → run.  First use: Setup → centre Tin 1.",
+        ttk.Label(self, text="Align each tin → check its circles → Run jig prints all assigned tins.  Setup → centre Tin 1 once.",
                   wraplength=820).pack(fill='x', padx=8, pady=5)
         self.setup_window = tk.Toplevel(self)
         self.setup_window.title('Tin jig setup')
@@ -122,13 +122,15 @@ class JigWindow(tk.Toplevel):
         ttk.Button(laser_setup, text="Use head as selected tin centre", command=self.capture_centre).pack(anchor='w')
         actions = ttk.Frame(footer)
         actions.pack(fill="x", pady=2)
-        self.frame_kind = tk.StringVar(value='Circle (1%)')
+        self.frame_kind = tk.StringVar(value='Artwork circle (1%)')
         ttk.Combobox(actions, textvariable=self.frame_kind, state='readonly', width=15,
-                     values=('Circle (1%)', 'Artwork (1%)')).pack(side='left')
+                     values=('Artwork circle (1%)', 'Tin circle (1%)')).pack(side='left')
         self.frame_button = ttk.Button(actions, text="Check perimeter…", command=self.check_perimeter)
         self.frame_button.pack(side="left", padx=4)
         self.stop_frame_button = ttk.Button(actions, text="Stop check", command=lambda: self.app.stop_perimeter())
-        ttk.Button(actions, text="Run selected tin…", command=self.run_selected).pack(side="right")
+        self.run_jig_button = ttk.Button(actions, text="Run jig — all tins…", command=self.run_jig)
+        self.run_jig_button.pack(side="right")
+        ttk.Button(layer_setup, text="Run selected tin only…", command=self.run_selected).pack(anchor='w', pady=4)
         run = ttk.Frame(footer)
         self.run_controls = run
         self.run_buttons = {}
@@ -161,7 +163,7 @@ class JigWindow(tk.Toplevel):
         self.app.jog(dx * step, dy * step, move_picture=False)
 
     def check_perimeter(self):
-        self.frame_selected('sticker' if self.frame_kind.get().startswith('Artwork') else 'image')
+        self.frame_selected('tin_circle' if self.frame_kind.get().startswith('Tin') else 'art_circle')
 
     def choose_logo(self):
         from .sample_library import SampleLibrary
@@ -272,7 +274,8 @@ class JigWindow(tk.Toplevel):
 
     def control_run(self, command):
         folder = getattr(self.app, 'active_folder', None)
-        ref = (jobs.read_json(Path(folder) / 'job.json', {}) or {}).get('jig_reference') if folder else None
+        doc = (jobs.read_json(Path(folder) / 'job.json', {}) or {}) if folder else {}
+        ref = doc.get('jig_reference') or doc.get('jig_batch')
         if not ref or not self.file or ref.get('file') != str(self.file.resolve()):
             self.status.set('There is no active run for this jig.')
             return
@@ -285,11 +288,11 @@ class JigWindow(tk.Toplevel):
         app = self.app
         folder = getattr(app, 'active_folder', None)
         state = getattr(app, 'run_state', None) or {}
-        identity = (folder, state.get('phase'))
+        identity = (folder, state.get('phase'), state.get('pass_index'), tuple(state.get('completed', [])))
         if identity != self._last_run_identity:
             self._last_run_identity = identity
             doc = jobs.read_json(Path(folder) / 'job.json', {}) if folder else {}
-            self._run_ref = (doc or {}).get('jig_reference') or {}
+            self._run_ref = (doc or {}).get('jig_reference') or (doc or {}).get('jig_batch') or {}
             if self.batch:
                 records = self.batch.records()
                 self._batch_states = {row.pocket: self.batch.status(i, self.project, records)
@@ -298,7 +301,7 @@ class JigWindow(tk.Toplevel):
         mine = bool(self.file and getattr(self, '_run_ref', {}).get('file') == str(self.file.resolve()))
         phase = state.get('phase') if mine else None
         owned = mine and folder == getattr(app, 'owned_run_folder', None)
-        allowed = {'pause': phase == 'running', 'resume': phase == 'paused' or phase == 'stopped' and bool(state.get('resume')),
+        allowed = {'pause': phase == 'running', 'resume': phase == 'paused' or phase in ('stopped', 'dropout', 'fault') and bool(state.get('resume')),
                    'stop': phase in ('running', 'paused', 'waiting_photo'),
                    'estop': phase in ('running', 'paused', 'waiting_photo', 'connecting')}
         for cmd, button in self.run_buttons.items():
@@ -315,10 +318,12 @@ class JigWindow(tk.Toplevel):
         self.run_progress.configure(value=100 * state.get('progress', 0) if mine else 0)
         self.dot_button.configure(text='Dot OFF' if getattr(app, 'dot_on', False) else 'Position dot (1%)')
         if mine:
-            self.run_text.set(f"Tin {self._run_ref['pocket']+1} · {phase} · {state.get('progress', 0)*100:.0f}% sent. "
+            label = (state.get('pass_title', 'Whole jig') if 'entries' in self._run_ref
+                     else f"Tin {self._run_ref['pocket']+1}")
+            self.run_text.set(f"{label} · {phase} · {state.get('progress', 0)*100:.0f}% sent. "
                               + state.get('message', ''))
         else:
-            self.run_text.set('No run for this jig. Select a tin, frame its placement, then Run selected tin.')
+            self.run_text.set('Align and check each tin, then Run jig prints all assigned tins in order.')
         self._monitor_after = self.after(500, self.monitor_run)
 
     def open_run_list(self):
@@ -586,7 +591,7 @@ class JigWindow(tk.Toplevel):
 
     def frame_selected(self, mode="image"):
         app = self.app
-        self.map_mode.set('Image circle' if mode == 'image' else 'Burn map')
+        self.map_mode.set('Tin circle' if mode == 'tin_circle' else 'Image circle' if mode in ('image', 'art_circle') else 'Burn map')
         if not app.can_keep_live_jig_zero(self.jig_ref()):
             self.status.set("Set the shared zero or recover it in Studio. Wait for the laser to become idle.")
             return
@@ -608,6 +613,45 @@ class JigWindow(tk.Toplevel):
             else:
                 self.status.set(f"Pocket {pocket} frame did not complete. " + self.frame_message())
         self.after(100, finish)
+
+    def run_jig(self):
+        """One reviewed send; no UI timer starts the next tin after a fault."""
+        from . import jig_batch
+        app = self.app
+        if app._picture_job_in_use():
+            self.status.set('Wait for the active operation to finish.')
+            return
+        if (self.dirty or self.file is None) and not self.save():
+            return
+        try:
+            current = (app.source_provenance or {}).get('jig_reference') or {}
+            # Save As can change a filename without moving the shared datum.
+            if (not app.can_keep_live_jig_zero(current) or current.get('datum') != self.jig_ref()['datum']
+                    or app.connection_rebooted):
+                raise ValueError('Connect and verify the shared Tin 1 zero before starting the jig.')
+            if math.hypot(*app.last_status.wpos[:2]) > .05:
+                raise ValueError('Return to the shared zero before starting. The zero has not been changed.')
+            context = (app.origin_count, id(app.worker), tuple(app.last_status.wco or ()))
+            batch = self.ensure_batch()
+            self.status.set('Preparing all tins from their saved aligned commands…')
+            self.update_idletasks()
+            folder = jig_batch.prepare(batch)
+            doc = jobs.read_json(folder / 'job.json')
+            answer = StartDialog(self, jig_batch.review(doc), False, False).result
+            if not answer:
+                self.status.set('Jig start cancelled. Alignment retained.')
+                return
+            jig_batch.validate(folder, self)
+            now = (app.origin_count, id(app.worker), tuple(app.last_status.wco or ()))
+            if (context != now or app._picture_job_in_use() or not app.can_keep_live_jig_zero(current)
+                    or math.hypot(*app.last_status.wpos[:2]) > .05):
+                raise ValueError('The connection or shared zero changed during review. Check it before starting.')
+            app.launch(folder, dict(start_pass=0, start_index=0, lead=[], expected_start=[0.,0.],
+                                   pause_between=False, park=[0.,0.], completed=[]), fresh_context=True)
+            self.status.set('Whole jig sent to the normal runner. Pause and Stop apply to all remaining tins.'
+                            if app.active_folder == folder else 'Jig did not start. Review the Studio message.')
+        except Exception as exc:
+            self.status.set(f'Jig not started. {exc}')
 
     def run_selected(self):
         selected = self.layers.curselection()
@@ -657,7 +701,7 @@ class JigWindow(tk.Toplevel):
     def restore_frame(self, layer):
         identity = self.frame_identity()
         if identity:
-            for mode in ('image', 'sticker'):
+            for mode in ('image', 'sticker', 'art_circle', 'tin_circle'):
                 if self.frame_proofs.get((self.index, layer, mode)) == identity:
                     self.app.completed_checks[mode] = self.app.check_key(mode)
 
@@ -691,7 +735,7 @@ class JigWindow(tk.Toplevel):
     def select(self, i):
         selected = self.layers.curselection()
         if selected:
-            for mode in ('image', 'sticker'):
+            for mode in ('image', 'sticker', 'art_circle', 'tin_circle'):
                 if (hasattr(self.app, 'completed_checks') and
                         self.app.completed_checks.get(mode) == self.app.check_key(mode)):
                     self.remember_frame(mode)
@@ -871,9 +915,13 @@ class JigWindow(tk.Toplevel):
             if mode == "Travel":
                 a,b,d,e=report["travel"]
                 c.create_rectangle(*xy(min(0,a),max(0,e)),*xy(max(0,d),min(0,b)),outline="#6fe0fb",dash=(4,2))
-            elif mode == 'Image circle':
+            elif mode in ('Image circle', 'Tin circle'):
                 partner=next((peer for peer,_,_ in self.checked if peer is not job),None)
-                paths,message=outlines.circular_image_guide(job,provenance["image_perimeter_border_mm"],partner)
+                if mode == 'Tin circle':
+                    paths = outlines.circle_path(*layout.centre(self.index), r)
+                    message = 'Saved tin outside diameter and centre.'
+                else:
+                    paths,message=outlines.jig_artwork_circle(job,provenance["image_perimeter_border_mm"],partner)
                 for path in paths:
                     c.create_line(*(v for pt in path for v in xy(*pt)),fill="#6fe0fb",width=2)
                 if not paths:

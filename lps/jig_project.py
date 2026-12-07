@@ -215,6 +215,19 @@ class Project:
                 and math.dist(here, self.layout.centre(i)) < diameter - 1e-7]
 
 
+def same_datum(a, b):
+    """Save As alone does not change a jig frame. Different setups still do."""
+    if not a.get('datum') or a.get('datum') != b.get('datum'):
+        return False
+    if a.get('file') == b.get('file'):
+        return True
+    try:
+        left, right = Project.read(a['file']), Project.read(b['file'])
+        return (left.layout.to_dict() == right.layout.to_dict() and left.layers == right.layers)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def validate_placement(ref, job, window=None, resume_folder=None):
     path, index = Path(ref["file"]), ref["pocket"]
     project = Project.read(path)

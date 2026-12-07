@@ -419,6 +419,12 @@ class Runner:
         self.memory.arm(st, self.spec.get("setup_context") or dict(job_folder=str(self.folder)))
 
     def load_passes(self):
+        if 'jig_batch' in self.job:
+            from . import jig_batch
+            previous = jobs.read_json(self.folder / 'state.json', {}) or {}
+            if previous.get('phase') == 'complete':
+                raise ControllerError('This jig run is already complete. Create a new batch for fresh tins.')
+            jig_batch.validate(self.folder, resume=True)
         out = []
         for p in self.job["passes"]:
             f = self.folder / p["file"]
