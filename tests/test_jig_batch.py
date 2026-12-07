@@ -60,7 +60,7 @@ class JigBatchTests(unittest.TestCase):
         return folder
 
     def controller(self, speedup=8000):
-        c = FakeController(speedup=speedup)
+        c = FakeController(speedup=speedup, report='MPos')
         c.take_output()
         return c
 
@@ -101,7 +101,7 @@ class JigBatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'finished'):
             jig_batch.prepare(self.batch)
 
-    def test_stop_in_second_tin_then_resume_finishes_remaining_without_repeat(self):
+    def test_clean_stop_rejects_shifted_zero_then_resumes_original_alignment_without_repeat(self):
         folder = self.prepare()
         c = self.controller(speedup=80)
         result = {}
@@ -121,11 +121,22 @@ class JigBatchTests(unittest.TestCase):
             state = jobs.read_json(folder/'state.json')
             self.assertEqual(state['completed'],[])
             self.assertEqual(state['resume']['start_pass'],0)
+            self.assertFalse(jig_batch.resume_problem(state))
             self.assertEqual(self.batch.records()[0][0],'stopped')
             with self.assertRaisesRegex(ValueError,'Resume'):
                 jig_batch.prepare(self.batch)
             jobs.write_json(folder/'run.json',dict(state['resume'],completed=state['completed'],continuation=True,
                                                   pause_between=False,park=[0.,0.],demo=False))
+            # Match the reported work XY while shifting the physical reference
+            # by the same amount seen after the real interruption.
+            c.phys[0] -= 4.626
+            c.wco[0] -= 4.626
+            burn_count = len(c.burns)
+            self.assertEqual(Runner(folder,wire=FakeWire(c),settle=0).run(),'fault')
+            self.assertEqual(len(c.burns), burn_count)
+            self.assertEqual(jobs.read_json(folder/'state.json'), state)
+            c.phys[0] += 4.626
+            c.wco[0] += 4.626
             c.speedup=8000
             self.assertEqual(Runner(folder,wire=FakeWire(c),settle=0).run(),'complete')
             self.assert_coverage(c)
@@ -150,6 +161,32 @@ class JigBatchTests(unittest.TestCase):
         self.assertEqual(Runner(folder,wire=FakeWire(c),settle=0).run(),'fault')
         self.assertFalse(c.received)
 
+    def test_journal_write_failure_stops_cleanly_and_resumes_the_same_jig(self):
+        folder = self.prepare()
+        c = self.controller(speedup=80)
+        runner = Runner(folder, wire=FakeWire(c), settle=0)
+        write = runner.memory._write
+
+        def denied_after_motion():
+            if c.burns:
+                error = PermissionError('Position journal busy')
+                error.winerror = 5
+                raise error
+            write()
+
+        with patch.object(runner.memory, '_write', side_effect=denied_after_motion):
+            self.assertEqual(runner.run(), 'stopped')
+        state = jobs.read_json(folder/'state.json')
+        self.assertIn('this run holds the verified stop', state['message'])
+        self.assertFalse(jig_batch.resume_problem(state))
+        self.assertGreater(state['resume']['start_index'], 0)
+        self.assertFalse(runner.g.reset_seen)
+        jobs.write_json(folder/'run.json', dict(state['resume'], continuation=True, completed=[],
+                                              pause_between=False, park=[0.,0.], demo=False))
+        c.speedup = 8000
+        self.assertEqual(Runner(folder, wire=FakeWire(c), settle=0).run(), 'complete')
+        self.assert_coverage(c)
+
     def test_save_as_retains_only_an_identical_jig_datum(self):
         alternate=self.root/'renamed alignment.lpsjig'
         alternate.write_bytes(self.before)
@@ -173,6 +210,11 @@ class JigBatchTests(unittest.TestCase):
         state=jobs.read_json(folder/'state.json')
         self.assertEqual(state['completed'],[])
         self.assertEqual(state['pass_index'],0)
+        self.assertIn('cannot safely resume', jig_batch.resume_problem(state))
+        jobs.write_json(folder/'run.json', dict(state['resume'], continuation=True, demo=False))
+        reopened = self.controller()
+        self.assertEqual(Runner(folder,wire=FakeWire(reopened),settle=0).run(), 'fault')
+        self.assertEqual(reopened.received, [])
         fourth=self.project.check(3)[0][0].geom
         self.assertFalse([b for b in c.burns if fourth.x0 <= b[0] <= fourth.x1 and fourth.y0 <= b[1] <= fourth.yt])
         with self.assertRaisesRegex(ValueError,'Resume'):

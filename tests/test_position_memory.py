@@ -76,6 +76,24 @@ class PositionJournal(unittest.TestCase):
         self.assertIn("X31.000", saved["attempted_motion"])
         self.assertEqual(saved["context"]["check_mode"], "burn")
 
+    def test_windows_replace_denied_once_keeps_the_position_journal_current(self):
+        self.mem.arm(status(0, 0), {})
+        replace = position_memory.os.replace
+        attempts = []
+
+        def briefly_blocked(source, target):
+            attempts.append(target)
+            if len(attempts) == 1:
+                error = PermissionError("temporary journal sharing violation")
+                error.winerror = 5
+                raise error
+            replace(source, target)
+
+        with patch.object(position_memory.os, "replace", side_effect=briefly_blocked):
+            self.mem.settled(status(1, 2))
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(jobs.read_json(self.path)["last_idle"]["wpos"][:2], [1, 2])
+
     def test_reset_keeps_pre_reset_coordinates_and_clears_protocol_offset_cache(self):
         self.mem.arm(status(-20, -7), {"job_folder": "old-job"})
         self.mem.begin("perimeter")

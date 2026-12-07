@@ -8,9 +8,32 @@ from pathlib import Path
 import shutil
 from uuid import uuid4
 
-from . import __version__, jobs, tinjig, row_recipe, recovery, eta
+import math
+
+from . import __version__, jobs, tinjig, row_recipe, recovery, eta, position_memory
 from .jig_project import Project
 from .jig_runlist import RunList
+
+
+def same_xy(a, b, tolerance=.011):
+    return bool(a and b and len(a) >= 2 and len(b) >= 2 and math.dist(a[:2], b[:2]) <= tolerance)
+
+
+def resume_problem(state, live=None):
+    """A sent endpoint cannot establish either the next row or the shared zero."""
+    stop = state.get('resume') or {}
+    journal = state.get('position_record') or {}
+    idle = journal.get('last_idle') or {}
+    if (state.get('phase') != 'stopped' or not stop.get('jig_clean_stop')
+            or not stop.get('kept_position') or journal.get('reset') or journal.get('in_flight')
+            or journal.get('coordinate_uncertain') or not same_xy(idle.get('wco'), state.get('jig_frame'))
+            or not idle.get('mpos') or not same_xy(idle.get('wpos'), stop.get('expected_start'))):
+        return ('The original shared jig zero and executed row could not be verified. '
+                'This run cannot safely resume. Keep the run record and use a freshly aligned setup for a new print.')
+    if live is not None and not position_memory.matches(live, idle):
+        return ('The head or shared jig zero differs from the verified stop. '
+                'Resume is unavailable. Check the original physical setup.')
+    return ''
 
 
 def combined_rows(folder, passes):

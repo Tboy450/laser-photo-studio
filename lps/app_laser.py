@@ -1398,6 +1398,12 @@ class LaserMixin:
         if 'jig_batch' in descriptor:
             from . import jig_batch
             try:
+                if not fresh_context:
+                    if self.connection_rebooted or not self.connected or self.status_stale() or not self.last_status:
+                        raise ValueError('Reconnect and verify the original shared jig zero before resuming.')
+                    if problem := jig_batch.resume_problem(jobs.read_json(Path(folder) / "state.json", {}) or {},
+                                                           self.last_status):
+                        raise ValueError(problem)
                 jig_batch.validate(folder, getattr(self, '_jig_window', None), resume=not fresh_context)
             except Exception as exc:
                 messagebox.showinfo('Check jig batch', str(exc), parent=self.root)
