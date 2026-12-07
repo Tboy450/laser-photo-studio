@@ -64,6 +64,18 @@ class JigWindow(tk.Toplevel):
         ttk.Button(carton, text="Check jig travel", command=lambda: self.check(whole=True)).pack(side="left", padx=2)
         ttk.Button(carton, text="Run list…", command=self.open_run_list).pack(side="left", padx=2)
         ttk.Button(carton, text="Open selected layer in Check", command=self.open_selected).pack(side="right")
+        alignment = ttk.Frame(footer)
+        alignment.pack(fill="x", pady=2)
+        ttk.Label(alignment, text="Nudge artwork").pack(side="left", padx=2)
+        self.artwork_step = tk.StringVar(value="0.25")
+        ttk.Combobox(alignment, textvariable=self.artwork_step, state="readonly", width=5,
+                     values=("0.05", "0.1", "0.25", "0.5", "1")).pack(side="left")
+        ttk.Label(alignment, text="mm").pack(side="left", padx=2)
+        for label, dx, dy in (("←", -1, 0), ("→", 1, 0), ("↑", 0, 1), ("↓", 0, -1)):
+            ttk.Button(alignment, text=label, width=3,
+                       command=lambda dx=dx, dy=dy: self.nudge_artwork(dx, dy)).pack(side="left")
+        ttk.Button(alignment, text="Stop frame", command=lambda: self.app.stop_perimeter()).pack(side="right")
+        ttk.Button(alignment, text="Frame selected tin (1%)", command=self.frame_selected).pack(side="right")
         ttk.Label(footer, textvariable=self.status, wraplength=720, justify="left").pack(anchor="w", pady=4)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
@@ -253,7 +265,45 @@ class JigWindow(tk.Toplevel):
         self.dirty = True
         self.refresh("Jig edited. Check this pocket for updated marks and travel.")
 
-    def open_selected(self):
+    def nudge_artwork(self, dx, dy):
+        slot = self.project.layout.slots[self.index]
+        if self.app._picture_job_in_use() or slot.done or not slot.enabled or not self.project.layers.get(self.index):
+            self.status.set("Choose an unfinished, assigned pocket and wait for the laser to finish moving.")
+            return
+        step = float(self.artwork_step.get())
+        slot.image_dx = round(slot.image_dx + dx * step, 6)
+        slot.image_dy = round(slot.image_dy + dy * step, 6)
+        self.changed()
+        self.map_mode.set("Image circle")
+        self.check()
+
+    def frame_selected(self):
+        app = self.app
+        ref = (app.source_provenance or {}).get("jig_reference") or {}
+        if (self.file is None or ref.get("file") != str(self.file.resolve()) or not app.origin_set or
+                app.status_stale() or not app.last_status or not app.last_status.idle_off or
+                not app.last_status.wpos or any(abs(v) > .01 for v in app.last_status.wpos[:2])):
+            self.status.set("Open a layer from this jig and confirm its shared zero. The head must be idle at X0 Y0.")
+            return
+        if not self.open_selected(frame=True):
+            return
+        app.run_perimeter("image", parent=self)
+        if not app.perim_running:
+            self.status.set("No frame is running. See the placement message in Studio.")
+            return
+        pocket = self.index + 1
+        key = app.check_key("image")
+        self.status.set(f"Framing pocket {pocket}.")
+        def finish():
+            if app.perim_running:
+                self.after(100, finish)
+            elif app.completed_checks.get("image") == key:
+                self.status.set(f"Pocket {pocket} frame complete. Head is back at the shared zero.")
+            else:
+                self.status.set(f"Pocket {pocket} frame did not complete. See the placement message in Studio.")
+        self.after(100, finish)
+
+    def open_selected(self, frame=False):
         selected = self.layers.curselection()
         if not selected or not self.checked:
             self.status.set("Choose a layer and check its pocket first.")
@@ -266,10 +316,12 @@ class JigWindow(tk.Toplevel):
         try:
             folder = self.project.prepare(self.file, self.index, selected[0])
             if self.app.open_saved_job(folder):
-                self.app.goto(3)
-                self.app.root.lift()
+                self.app.goto(4 if frame else 3)
+                if not frame:
+                    self.app.root.lift()
                 zero = "pocket 1's centre" if self.project.layout.zero == "slot1" else "the jig centre"
                 self.app.say(f"Pocket {self.index+1} loaded. Use {zero} as shared jig zero. Verify travel before Start.", "ok")
+                return True
         except Exception as exc:
             self.status.set(f"Could not prepare this pocket. {exc}")
 

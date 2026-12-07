@@ -4,7 +4,7 @@ import time
 import tkinter as tk
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -140,6 +140,67 @@ class JigProjectTests(unittest.TestCase):
                 self.assertEqual(app.origin_count, origin_count)
                 self.assertFalse(app.perim_running)
                 jig_project.validate_placement(app.source_provenance["jig_reference"], app.job)
+        finally:
+            for event in root.tk.call("after", "info"):
+                root.tk.call("after", "cancel", event)
+            root.destroy()
+
+    def test_jig_zero_handoff_reads_existing_frame_and_refuses_a_changed_offset(self):
+        from lps import machine, position_memory
+        from lps.app_laser import LaserMixin
+        ref = dict(file="tray.lpsjig", datum=["slot1", 2, 2, 52.3875, 52.3875, 0])
+        observed = machine.parse_status("<Idle|MPos:1,-1.7,0|WCO:1,-1.7,0|FS:0,0>")
+        record = dict(context=dict(source_provenance=dict(jig_reference=ref)),
+                      last_idle=position_memory.snapshot(observed))
+        worker, job = Mock(), object()
+        app = SimpleNamespace(source_provenance=dict(jig_reference=ref), job=job,
+                              worker=worker, last_status=observed, connection_rebooted=False,
+                              need_connection=lambda: True, _picture_job_in_use=lambda: False,
+                              saved_position=lambda: record, status_stale=lambda: False,
+                              _jig_placement_ok=lambda ref, job: True, setup_context=lambda: {"job": "photo"},
+                              say=Mock())
+        LaserMixin.keep_saved_jig_zero(app)
+        worker.submit.assert_called_once_with("restore_position", worker.restore_position, (0., 0.),
+                                              observed, {"job": "photo"}, keep_coordinates=True)
+        worker.submit.reset_mock()
+        app.last_status = machine.parse_status("<Idle|MPos:1,-1.7,0|WCO:0,-1.7,0|FS:0,0>")
+        LaserMixin.keep_saved_jig_zero(app)
+        worker.submit.assert_not_called()
+        self.assertIn("could not be verified", app.say.call_args.args[0])
+
+    def test_selected_frame_from_jig_uses_new_artwork_offset_and_shared_zero(self):
+        from lps import machine
+        project = self.project
+        layer = self.source("tin art")
+        project.layers = {0: [layer], 4: [layer]}
+        path = self.root / "tray.lpsjig"
+        project.save(path)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with patch.object(jobs, "JOBS_DIR", self.root / "prepared"), patch.object(
+                    jobs, "LOCK_FILE", self.root / "lock"):
+                app = App(root, SimpleNamespace(demo=False, picture=None, perimeter=None))
+                self.assertTrue(app.open_saved_job(project.prepare(path, 0, 0)))
+                app.connected = app.origin_set = True
+                app.last_status = machine.parse_status("<Idle|WPos:0,0,0|FS:0,0>")
+                app.open_tin_jig()
+                jig = app._jig_window
+                jig.file, jig.project = path, project
+                jig.select(4)
+                jig.nudge_artwork(0, -1)
+                deadline = time.monotonic() + 5
+                while jig.check_stop and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(.01)
+                with patch.object(app, "status_stale", return_value=False), patch.object(
+                        app, "run_perimeter") as trace:
+                    jig.frame_selected()
+                trace.assert_called_once_with("image", parent=jig)
+                self.assertTrue(app.origin_set)
+                self.assertEqual(app.source_provenance["jig_reference"]["pocket"], 4)
+                self.assertEqual(jig_project.Project.read(path).layout.slots[4].image_dy, -.25)
+                self.assertEqual(project.layout.centre(0), (0., 0.))
         finally:
             for event in root.tk.call("after", "info"):
                 root.tk.call("after", "cancel", event)

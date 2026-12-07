@@ -114,6 +114,7 @@ class LaserMixin:
         self.background_conn_lbl.pack(anchor="w")
         ttk.Button(c, text="Restore saved setup / position...", command=self.restore_saved_setup).pack(
             anchor="w", pady=(6, 0))
+        ttk.Button(c, text="Keep saved jig zero", command=self.keep_saved_jig_zero).pack(anchor="w")
         self.memory_lbl = wrap_label(c, "Setup position is saved locally after setting job zero.", style="Small.TLabel")
         self.memory_lbl.pack(anchor="w", pady=(4, 0))
         self.btn_unlock = ttk.Button(c, text="Unlock ($X - doesn't move anything)", command=self.unlock)
@@ -698,6 +699,25 @@ class LaserMixin:
         self.worker.submit("restore_position", self.worker.restore_position, point[:2], st, ctx, keep_coordinates=keep)
         return True
 
+    def keep_saved_jig_zero(self):
+        """Reattach the loaded jig to the existing controller frame using status only."""
+        if not self.need_connection() or self._picture_job_in_use():
+            return
+        ref = (self.source_provenance or {}).get("jig_reference") or {}
+        rec = self.saved_position()
+        saved = ((rec.get("context") or {}).get("source_provenance") or {}).get("jig_reference") or {}
+        st = self.last_status
+        if (not ref.get("datum") or ref.get("file") != saved.get("file") or ref["datum"] != saved.get("datum")
+                or self.connection_rebooted or rec.get("reset") or rec.get("in_flight")
+                or rec.get("coordinate_uncertain") or self.status_stale()
+                or not position_memory.matches(st, rec.get("last_idle"))):
+            self.say("Saved jig zero could not be verified. Check the reference before running any trace.", "warn")
+            return
+        if not self._jig_placement_ok(ref, self.job):
+            return
+        self.worker.submit("restore_position", self.worker.restore_position, st.wpos[:2], st,
+                           self.setup_context(), keep_coordinates=True)
+
     # ================================================================ events
     def machine_event(self, ev):
         kind = ev[0]
@@ -1201,7 +1221,7 @@ class LaserMixin:
             window.refresh(f"Pocket {index + 1} artwork offset saved. Trace its perimeter again.")
         return True
 
-    def run_perimeter(self, mode):
+    def run_perimeter(self, mode, parent=None):
         if self.layout_pending and not self.gfile:
             self.say("The picture is updating. Choose a check after the preview refreshes.")
             return
@@ -1240,7 +1260,8 @@ class LaserMixin:
             return
         key = self.check_key(mode)
         if not messagebox.askokcancel(
-                CHECK_LABELS[mode], help_text + "\n\nWatch the head. It returns to job zero after the check."):
+                CHECK_LABELS[mode], help_text + "\n\nWatch the head. It returns to job zero after the check.",
+                parent=parent or self.root):
             return
         if not self._jig_placement_ok((self.source_provenance or {}).get("jig_reference"), self.job):
             return
