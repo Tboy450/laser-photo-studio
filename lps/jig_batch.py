@@ -8,9 +8,38 @@ from pathlib import Path
 import shutil
 from uuid import uuid4
 
-from . import __version__, jobs, tinjig
+from . import __version__, jobs, tinjig, row_recipe, recovery, eta
 from .jig_project import Project
 from .jig_runlist import RunList
+
+
+def combined_rows(folder, passes):
+    """Scan the whole layout top-to-bottom, then left-to-right at equal Y.
+
+    Keep each checked row's exact coordinates/run-up/recipe. Fractional placement
+    offsets are never snapped to a new global grid. Transfers begin laser-off.
+    """
+    rows = []
+    for source, p in enumerate(passes):
+        if p['kind'] != 'rows':
+            raise ValueError('Whole-layout raster requires raster rows; this layer uses another path type.')
+        body = jobs.read_body(Path(folder) / p['file'])
+        heads = row_recipe.heads(body)
+        if not heads or heads[0][0] != 0:
+            raise ValueError('Could not identify every checked raster row.')
+        for n, (start, y) in enumerate(heads):
+            end = heads[n+1][0] if n+1 < len(heads) else len(body)
+            block = body[start:end]
+            if block[-1] != 'M5 S0':
+                raise ValueError('Raster row does not end laser-off.')
+            x, _ = recovery.xy(block[1])
+            rows.append((y, x, source, n, block))
+    rows.sort(key=lambda r: (-r[0], r[1], r[2], r[3]))
+    commands, schedule = [], []
+    for y, x, source, n, block in rows:
+        schedule.append(dict(start=len(commands), source=source, row=n, x=x, y=y))
+        commands.extend(block)
+    return commands, schedule
 
 
 def prepare(batch):
@@ -26,6 +55,8 @@ def prepare(batch):
         selected.append(i)
     if not selected:
         raise ValueError('All assigned tins in this batch are finished or skipped. Use New batch for fresh tins.')
+    if len({batch.entries[i].pocket for i in selected}) != len(selected):
+        raise ValueError('This whole-layout raster needs one layer per tin. Select the intended layer before combining.')
     folder = jobs.JOBS_DIR / f'{datetime.now():%Y-%m-%d_%H%M%S}_Jig-{uuid4().hex[:8]}'
     (folder / 'passes').mkdir(parents=True)
     (folder / 'photos').mkdir()
@@ -34,6 +65,8 @@ def prepare(batch):
         row = batch.entries[i]
         child = project.prepare(batch.jig, row.pocket, row.layer, run_list=batch.tag(i))
         doc = jobs.read_json(child / 'job.json')
+        if len(doc['passes']) != 1:
+            raise ValueError('Whole-layout raster currently needs one raster pass per tin; separate layered recipes must be reviewed first.')
         if doc.get('pair_check_required'):
             raise ValueError(f'Tin {row.pocket+1} still needs its matching layer checked.')
         indices = []
@@ -55,6 +88,17 @@ def prepare(batch):
     width, height = tinjig.CONTROLLER_TRAVEL
     if max(0, bounds[2])-min(0, bounds[0]) > width or max(0, bounds[3])-min(0, bounds[1]) > height:
         raise ValueError('The whole jig exceeds controller travel from the shared zero.')
+    body, schedule = combined_rows(folder, passes)
+    combined = folder/'passes/Combined jig raster.nc'
+    combined.write_text('\n'.join(['; Whole-layout raster; exact positioned row blocks', 'M5 S0',
+        'G21 G90 G94 G54', jobs.BEGIN] + body + [jobs.END, 'M5 S0'])+'\n', encoding='ascii')
+    original_passes = passes
+    seconds = sum(eta.components(body).values())
+    passes = [dict(key='JIG',title='Whole jig raster',explain='All aligned artwork in one raster scan',
+        file='passes/Combined jig raster.nc',sha256=jobs.sha256(combined),commands=len(body),
+        est_s=seconds,cells=sum(p['cells'] for p in original_passes),kind='rows')]
+    for e in entries:
+        e['source_passes'], e['passes'] = e['passes'], [0]
     ref = dict(file=str(batch.jig), run_list=str(batch.file), batch=batch.batch, entries=entries,
                datum=docs[0]['jig_reference']['datum'])
     out = dict(app='Laser Photo Studio', version=__version__, created=datetime.now().isoformat(timespec='seconds'),
@@ -62,7 +106,7 @@ def prepare(batch):
                material=dict(docs[0]['material'], name='Jig: individual saved recipes'),
                passes=passes, verified=True, travel=bounds,
                envelope=[min(0,bounds[0])-1, min(0,bounds[1])-1, max(0,bounds[2])+1, max(0,bounds[3])+1],
-               est_s=sum(d['est_s'] for d in docs), jig_batch=ref,
+               est_s=seconds, jig_batch=ref, jig_source_passes=original_passes, jig_rows=schedule,
                origin='the unchanged shared jig zero',
                geometry_note='Each pass retains its own exact grid; there is no common resampled canvas.')
     jobs.write_json(folder / 'job.json', out)
@@ -75,7 +119,7 @@ def prepare(batch):
 
 def review(doc):
     ref = doc['jig_batch']
-    lines = ['Run the whole jig in this order. No automatic pause between tins.',
+    lines = ['One combined raster scans the whole aligned layout, top to bottom and left to right.',
              'All positions are relative to the same shared zero; no re-zeroing between tins.', '']
     for e in ref['entries']:
         child = jobs.read_json(Path(e['folder']) / 'job.json')
@@ -121,14 +165,22 @@ def validate(folder, window=None, resume=False):
         if jobs.sha256(child / 'job.json') != e['sha256']:
             raise ValueError('The checked pocket record changed.')
         original = jobs.read_json(child / 'job.json')
-        if len(e['passes']) != len(original['passes']):
+        source_indices = e.get('source_passes', e['passes'])
+        source_passes = doc.get('jig_source_passes', doc['passes'])
+        if len(source_indices) != len(original['passes']):
             raise ValueError('The jig pass list differs from its checked pocket.')
-        for i, p in zip(e['passes'], original['passes']):
-            actual = doc['passes'][i]
+        for i, p in zip(source_indices, original['passes']):
+            actual = source_passes[i]
             if (actual['sha256'] != p['sha256'] or jobs.sha256(folder / actual['file']) != p['sha256']
                     or jobs.sha256(child / p['file']) != p['sha256']):
                 raise ValueError('Jig commands differ from the checked pocket commands.')
             indices.append(i)
-    if indices != list(range(len(doc['passes']))):
+    if indices != list(range(len(doc.get('jig_source_passes', doc['passes'])))):
         raise ValueError('The jig has missing, repeated or out-of-order passes.')
+    if 'jig_source_passes' in doc:
+        body, schedule = combined_rows(folder, doc['jig_source_passes'])
+        if (len(doc['passes']) != 1 or jobs.read_body(folder/doc['passes'][0]['file']) != body
+                or jobs.sha256(folder/doc['passes'][0]['file']) != doc['passes'][0]['sha256']
+                or doc['jig_rows'] != schedule):
+            raise ValueError('Combined raster differs from the exact checked row blocks.')
     return doc

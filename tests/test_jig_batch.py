@@ -86,8 +86,12 @@ class JigBatchTests(unittest.TestCase):
         folder = self.prepare()
         doc = jobs.read_json(folder/'job.json')
         self.assertEqual([e['pocket'] for e in doc['jig_batch']['entries']],[0,1,2,3])
-        for i,p in enumerate(doc['passes']):
+        self.assertEqual(len(doc['passes']),1)
+        for i,p in enumerate(doc['jig_source_passes']):
             self.assertEqual(jobs.read_body(folder/p['file']),self.project.check(i)[0][0].passes[0].commands)
+        schedule=doc['jig_rows']
+        self.assertEqual([(r['y'],r['x']) for r in schedule],sorted([(r['y'],r['x']) for r in schedule],key=lambda r:(-r[0],r[1])))
+        self.assertGreater(sum(a['source']!=b['source'] for a,b in zip(schedule,schedule[1:])),20)
         c = self.controller()
         self.assertEqual(Runner(folder,wire=FakeWire(c),settle=0).run(),'complete')
         self.assert_coverage(c)
@@ -107,7 +111,7 @@ class JigBatchTests(unittest.TestCase):
             deadline = time.monotonic()+40
             while t.is_alive() and time.monotonic()<deadline:
                 state = jobs.read_json(folder/'state.json',{}) or {}
-                if state.get('pass_index') == 1 and state.get('sent',0)>30:
+                if state.get('pass_index') == 0 and state.get('sent',0)>200:
                     jobs.send_control(folder,'stop')
                     break
                 time.sleep(.01)
@@ -115,9 +119,9 @@ class JigBatchTests(unittest.TestCase):
             self.assertFalse(t.is_alive())
             self.assertEqual(result.get('run'),'stopped')
             state = jobs.read_json(folder/'state.json')
-            self.assertEqual(state['completed'],[0])
-            self.assertEqual(state['resume']['start_pass'],1)
-            self.assertEqual(self.batch.records()[0][0],'complete')
+            self.assertEqual(state['completed'],[])
+            self.assertEqual(state['resume']['start_pass'],0)
+            self.assertEqual(self.batch.records()[0][0],'stopped')
             with self.assertRaisesRegex(ValueError,'Resume'):
                 jig_batch.prepare(self.batch)
             jobs.write_json(folder/'run.json',dict(state['resume'],completed=state['completed'],continuation=True,
@@ -138,9 +142,9 @@ class JigBatchTests(unittest.TestCase):
             jig_batch.validate(folder)
         self.file.write_bytes(self.before)
         doc = jobs.read_json(folder/'job.json')
-        p = folder/doc['passes'][3]['file']
+        p = folder/doc['passes'][0]['file']
         p.write_text(p.read_text().replace('S1000','S900'))
-        with self.assertRaisesRegex(ValueError,'commands differ'):
+        with self.assertRaisesRegex(ValueError,'raster differs'):
             jig_batch.validate(folder)
         c = self.controller()
         self.assertEqual(Runner(folder,wire=FakeWire(c),settle=0).run(),'fault')
@@ -161,12 +165,11 @@ class JigBatchTests(unittest.TestCase):
         folder=self.prepare()
         doc=jobs.read_json(folder/'job.json')
         c=self.controller(speedup=80)
-        first_two=sum(p['commands'] for p in doc['passes'][:2])
-        result=Runner(folder,wire=FakeWire(c,fail_after_lines=first_two+50),settle=0).run()
+        result=Runner(folder,wire=FakeWire(c,fail_after_lines=200),settle=0).run()
         self.assertEqual(result,'dropout')
         state=jobs.read_json(folder/'state.json')
-        self.assertEqual(state['completed'],[0,1])
-        self.assertEqual(state['pass_index'],2)
+        self.assertEqual(state['completed'],[])
+        self.assertEqual(state['pass_index'],0)
         fourth=self.project.check(3)[0][0].geom
         self.assertFalse([b for b in c.burns if fourth.x0 <= b[0] <= fourth.x1 and fourth.y0 <= b[1] <= fourth.yt])
         with self.assertRaisesRegex(ValueError,'Resume'):
@@ -213,7 +216,7 @@ class JigBatchTests(unittest.TestCase):
                 self.assertEqual(launch.call_count,1,jig.status.get())
                 folder,spec=launch.call_args.args
                 self.assertFalse(spec['pause_between'])
-                self.assertEqual(len(jobs.read_json(folder/'job.json')['passes']),4)
+                self.assertEqual(len(jobs.read_json(folder/'job.json')['passes']),1)
                 self.assertEqual(spec['expected_start'],[0.,0.])
                 self.assertEqual(self.file.read_bytes(),self.before)
         finally:

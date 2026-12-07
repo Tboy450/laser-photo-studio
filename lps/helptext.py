@@ -267,7 +267,7 @@ which of these applies right now.
 3. Artwork circle checks the print's circle at its saved size and placement. Tin circle checks the saved
    outside diameter and tin centre. Both remain circles for every logo. Sticker outline and Full burn trace
    remain separate checks in Studio; neither is substituted for a circle.
-4. Run jig — all tins opens one Start review, then prints every assigned unfinished tin in order.
+4. Run jig — all tins opens one Start review, then scans the whole aligned layout as one raster.
    Progress, Pause, Resume and Stop are on the jig screen. A stop or fault halts the remaining tins too.
    Resume continues that same run; it does not restart the completed tins.
    Next tin selects another unfinished tin; it does not move or start anything.

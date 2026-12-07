@@ -41,7 +41,7 @@ class JigWindow(tk.Toplevel):
                                          "Use Flush spacing to enter another diameter.")
         self.pocket_label = tk.StringVar()
         self.map_mode = tk.StringVar(value="Image circle")
-        ttk.Label(self, text="Align each tin → check its circles → Run jig prints all assigned tins.  Setup → centre Tin 1 once.",
+        ttk.Label(self, text="Align each tin → check its circles → Run jig prints the whole layout as one raster.  Setup → centre Tin 1 once.",
                   wraplength=820).pack(fill='x', padx=8, pady=5)
         self.setup_window = tk.Toplevel(self)
         self.setup_window.title('Tin jig setup')
@@ -323,7 +323,7 @@ class JigWindow(tk.Toplevel):
             self.run_text.set(f"{label} · {phase} · {state.get('progress', 0)*100:.0f}% sent. "
                               + state.get('message', ''))
         else:
-            self.run_text.set('Align and check each tin, then Run jig prints all assigned tins in order.')
+            self.run_text.set('Align and check each tin, then Run jig scans the whole layout as one raster.')
         self._monitor_after = self.after(500, self.monitor_run)
 
     def open_run_list(self):

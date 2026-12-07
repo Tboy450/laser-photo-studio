@@ -21,7 +21,7 @@ Right-click **`install.ps1`** and choose *Run with PowerShell*. It's safe to run
 
 ### Flush tin jig
 
-Align each tin separately, then **Run jig — all tins** starts the assigned unfinished tins in order,
+Align each tin separately, then **Run jig — all tins** scans the assigned unfinished artwork together as one raster,
 after one start review. It uses the same positioned commands as the individual checked jobs.
 The shared zero is retained throughout. Pause, Resume and Stop control the entire batch; a fault
 does not launch another tin. History retains the completed passes and the exact interrupted pass.
