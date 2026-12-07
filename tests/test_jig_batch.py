@@ -159,6 +159,9 @@ class JigBatchTests(unittest.TestCase):
         changed=jig_project.Project.read(alternate)
         changed.layout.slots[1].image_dx += .1
         changed.save(alternate)
+        self.assertTrue(jig_project.same_datum(ref,other))
+        changed.layout.group_dx += 1
+        changed.save(alternate)
         self.assertFalse(jig_project.same_datum(ref,other))
 
     def test_usb_dropout_does_not_advance_to_remaining_tins(self):

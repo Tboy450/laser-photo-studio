@@ -223,7 +223,14 @@ def same_datum(a, b):
         return True
     try:
         left, right = Project.read(a['file']), Project.read(b['file'])
-        return (left.layout.to_dict() == right.layout.to_dict() and left.layers == right.layers)
+        layouts = [left.layout.to_dict(), right.layout.to_dict()]
+        for layout in layouts:
+            for slot in layout['slots']:
+                for key in ('image_dx', 'image_dy', 'circle_border'):
+                    slot.pop(key, None)
+        # Print nudges change the toolpath, not the physical shared datum.
+        # Placement/command checks still invalidate their individual frames.
+        return layouts[0] == layouts[1] and left.layers == right.layers
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
