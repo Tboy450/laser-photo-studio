@@ -67,16 +67,20 @@ class JigWindow(tk.Toplevel):
         alignment = ttk.Frame(footer)
         alignment.pack(fill="x", pady=2)
         self.adjust_mode = tk.StringVar(value="Nudge artwork")
-        ttk.Combobox(alignment, textvariable=self.adjust_mode, state="readonly", width=15,
-                     values=("Nudge artwork", "Jog laser head")).pack(side="left", padx=2)
+        adjust_picker = ttk.Combobox(alignment, textvariable=self.adjust_mode, state="readonly", width=15,
+                                    values=("Nudge artwork", "Jog laser head"))
+        adjust_picker.pack(side="left", padx=2)
         self.artwork_step = tk.StringVar(value="0.25")
-        ttk.Combobox(alignment, textvariable=self.artwork_step, state="readonly", width=5,
-                     values=("0.05", "0.1", "0.25", "0.5", "1")).pack(side="left")
+        self.step_picker = ttk.Combobox(alignment, textvariable=self.artwork_step, state="readonly", width=5,
+                                       values=("0.05", "0.1", "0.25", "0.5", "1"))
+        self.step_picker.pack(side="left")
+        adjust_picker.bind("<<ComboboxSelected>>", self.update_adjustment_steps)
         ttk.Label(alignment, text="mm").pack(side="left", padx=2)
         for label, dx, dy in (("←", -1, 0), ("→", 1, 0), ("↑", 0, 1), ("↓", 0, -1)):
             ttk.Button(alignment, text=label, width=3,
                        command=lambda dx=dx, dy=dy: self.adjust_position(dx, dy)).pack(side="left")
         ttk.Button(alignment, text="Use head as tin centre", command=self.capture_centre).pack(side="right")
+        ttk.Button(alignment, text="Position dot (1%)", command=lambda: self.app.toggle_dot()).pack(side="right")
         actions = ttk.Frame(footer)
         actions.pack(fill="x", pady=2)
         ttk.Button(actions, text="Set shared zero…", command=self.set_shared_zero).pack(side="left")
@@ -138,7 +142,7 @@ class JigWindow(tk.Toplevel):
         if self.may_replace():
             self.project, self.file, self.index, self.dirty = project, Path(path), 0, False
             self.title(f"Tin jig · {self.file.name}")
-            self.refresh("Layout opened. Check a pocket to verify its saved layers.")
+            self.refresh("Select a tin, then frame it or preview the job.")
 
     def new(self):
         picker = tk.Toplevel(self)
@@ -289,6 +293,14 @@ class JigWindow(tk.Toplevel):
             return
         step = float(self.artwork_step.get())
         self.app.jog(dx * step, dy * step, move_picture=False)
+
+    def update_adjustment_steps(self, _event=None):
+        if self.adjust_mode.get() == "Jog laser head":
+            self.step_picker.configure(values=("0.05", "0.1", "0.25", "0.5", "1", "5", "10", "25", "50"))
+            self.artwork_step.set("5")
+        else:
+            self.step_picker.configure(values=("0.05", "0.1", "0.25", "0.5", "1"))
+            self.artwork_step.set("0.25")
 
     def jig_ref(self):
         layout = self.project.layout

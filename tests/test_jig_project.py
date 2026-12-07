@@ -195,6 +195,15 @@ class JigProjectTests(unittest.TestCase):
                 jig = app._jig_window
                 jig.file, jig.project = path, project
                 jig.select(4)
+                jig.adjust_mode.set("Jog laser head")
+                jig.update_adjustment_steps()
+                jig.artwork_step.set("25")
+                with patch.object(app, "jog") as jog:
+                    jig.adjust_position(1, 0)
+                    jog.assert_called_once_with(25., 0., move_picture=False)
+                self.assertEqual(project.layout.slots[4].image_dx, 0)
+                jig.adjust_mode.set("Nudge artwork")
+                jig.update_adjustment_steps()
                 jig.nudge_artwork(0, -1)
                 deadline = time.monotonic() + 5
                 while jig.check_stop and time.monotonic() < deadline:
