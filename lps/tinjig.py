@@ -57,6 +57,7 @@ class Slot:
     rot: int = 0                    # this tin's own picture turn, quarter turns (separate from the scan direction)
     image_dx: float = 0.0           # artwork correction in machine X, relative to the measured lid
     image_dy: float = 0.0           # artwork correction in machine Y, relative to the measured lid
+    circle_border: str = ""         # blank uses the guide saved with the assigned job
 
 
 @dataclass
@@ -95,6 +96,13 @@ class Layout:
             raise ValueError("Pocket and group offsets must be finite distances.")
         if any(type(s.rot) is not int or not 0 <= s.rot <= 3 for s in self.slots):
             raise ValueError("Picture orientation must be a quarter turn.")
+        for slot in self.slots:
+            if not isinstance(slot.circle_border, str):
+                raise ValueError("Circle border must be a distance in millimetres.")
+            if slot.circle_border:
+                border = float(slot.circle_border)
+                if not math.isfinite(border) or border < 0:
+                    raise ValueError("Enter a non-negative circle border in millimetres.")
 
     # ---------------------------------------------------------------- geometry
     def base(self, i: int) -> tuple:
@@ -146,9 +154,9 @@ class Layout:
     def to_dict(self) -> dict:
         data = dataclasses.asdict(self)
         for slot in data["slots"]:
-            for axis in ("image_dx", "image_dy"):
-                if not slot[axis]:
-                    del slot[axis]
+            for key in ("image_dx", "image_dy", "circle_border"):
+                if not slot[key]:
+                    del slot[key]
         return data
 
     @staticmethod

@@ -106,9 +106,12 @@ class Project:
         checked = []
         for item in layers:
             raw, _, source, _, look, placement, provenance = read(item)
+            slot = self.layout.slots[index]
+            if slot.circle_border:
+                provenance = dict(provenance, image_perimeter_border_mm=slot.circle_border)
             piece = tinjig.tin_piece(self.layout, index, source.piece)
             rotation = self.layout.rotation(index)
-            positioned = rotated_placement(source, placement, rotation, self.layout.slots[index])
+            positioned = rotated_placement(source, placement, rotation, slot)
             image = imaging.orient(raw, rotation, False)
             job = planner.build_job(image, source.material, planner.Placement(piece, **positioned), look,
                                     name=f"Pocket {index + 1} - {source.name}", legacy_round_margins=True)
@@ -135,6 +138,8 @@ class Project:
                   slot.enabled, slot.done, [vars(item) for item in self.layers.get(index, [])]]
         if slot.image_dx or slot.image_dy:
             values.append([slot.image_dx, slot.image_dy])
+        if slot.circle_border:
+            values.append(slot.circle_border)
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
     def prepare(self, path, index, layer_number, *, run_list=None):
@@ -155,7 +160,7 @@ class Project:
         layout = self.layout
         datum = [layout.zero, layout.rows, layout.cols, layout.pitch_x, layout.pitch_y, layout.stagger_x]
         ref = dict(file=str(Path(path).resolve()), pocket=index, key=self.placement_key(index), datum=datum,
-                   commands=command_digest(job))
+                   layer=layer_number, commands=command_digest(job))
         if run_list is not None:
             ref.update(run_list=run_list, layer_digest=layer.digest)
         return jobs.save_job(job, report, picture=image, extra=dict(

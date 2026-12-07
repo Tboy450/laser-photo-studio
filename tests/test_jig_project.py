@@ -155,6 +155,7 @@ class JigProjectTests(unittest.TestCase):
         worker, job = Mock(), object()
         app = SimpleNamespace(source_provenance=dict(jig_reference=ref), job=job,
                               worker=worker, last_status=observed, connection_rebooted=False,
+                              connected=True, origin_set=True,
                               need_connection=lambda: True, _picture_job_in_use=lambda: False,
                               saved_position=lambda: record, status_stale=lambda: False,
                               _jig_placement_ok=lambda ref, job: True, setup_context=lambda: {"job": "photo"},
@@ -167,6 +168,12 @@ class JigProjectTests(unittest.TestCase):
         LaserMixin.keep_saved_jig_zero(app)
         worker.submit.assert_not_called()
         self.assertIn("could not be verified", app.say.call_args.args[0])
+        parked = machine.parse_status("<Idle|MPos:55,-55.7,0|WCO:1,-1.7,0|FS:0,0>")
+        record["last_idle"] = position_memory.snapshot(parked)
+        app.last_status = parked
+        self.assertTrue(LaserMixin.can_keep_live_jig_zero(app, ref))
+        app.last_status = machine.parse_status("<Idle|MPos:55,-55.7,0|WCO:0,-1.7,0|FS:0,0>")
+        self.assertFalse(LaserMixin.can_keep_live_jig_zero(app, ref))
 
     def test_selected_frame_from_jig_uses_new_artwork_offset_and_shared_zero(self):
         from lps import machine
@@ -196,10 +203,26 @@ class JigProjectTests(unittest.TestCase):
                 with patch.object(app, "status_stale", return_value=False), patch.object(
                         app, "run_perimeter") as trace:
                     jig.frame_selected()
-                trace.assert_called_once_with("image", parent=jig)
+                trace.assert_called_once_with("image", parent=jig, require_circle=True)
                 self.assertTrue(app.origin_set)
                 self.assertEqual(app.source_provenance["jig_reference"]["pocket"], 4)
                 self.assertEqual(jig_project.Project.read(path).layout.slots[4].image_dy, -.25)
+                self.assertEqual(project.layout.centre(0), (0., 0.))
+                with patch.object(app, "start_engraving") as start:
+                    jig.run_selected()
+                    start.assert_not_called()
+                    app.completed_checks["image"] = app.check_key("image")
+                    jig.run_selected()
+                    start.assert_called_once_with(parent=jig)
+                    jig.select(0)
+                    jig.run_selected()
+                    self.assertEqual(start.call_count, 1)
+                jig.select(4)
+                app.last_status = machine.parse_status("<Idle|WPos:54.2,-54.1,0|FS:0,0>")
+                with patch.object(app, "can_keep_live_jig_zero", return_value=True):
+                    jig.capture_centre()
+                self.assertEqual(project.layout.centre(4), (54.2, -54.1))
+                self.assertEqual(project.layout.slots[4].image_dy, -.25)
                 self.assertEqual(project.layout.centre(0), (0., 0.))
         finally:
             for event in root.tk.call("after", "info"):

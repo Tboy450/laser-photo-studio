@@ -19,7 +19,7 @@ class JigWindow(tk.Toplevel):
         super().__init__(app.root)
         self.app = app
         self.title("Flush tin jig · Laser Photo Studio")
-        self.geometry("820x570")
+        self.geometry("880x650")
         self.project = jig_project.Project(tinjig.flush_layout())
         self.index = 0
         self.file = None
@@ -52,7 +52,7 @@ class JigWindow(tk.Toplevel):
         row = ttk.Frame(footer)
         row.pack(fill="x")
         for name, action in (("Add job…", self.add), ("Use current checked job", self.add_current),
-                             ("Remove layer", self.remove), ("Check pocket", self.check)):
+                             ("Remove layer", self.remove), ("Preview pocket", self.check)):
             ttk.Button(row, text=name, command=action).pack(side="left", padx=1)
         switch = ttk.Combobox(row, textvariable=self.map_mode, state="readonly", width=14,
                               values=["Burn map", "Image circle", "Travel"])
@@ -61,21 +61,30 @@ class JigWindow(tk.Toplevel):
         carton = ttk.Frame(footer)
         carton.pack(fill="x", pady=2)
         ttk.Button(carton, text="Copy layers to empty pockets", command=self.fill_empty).pack(side="left")
-        ttk.Button(carton, text="Check jig travel", command=lambda: self.check(whole=True)).pack(side="left", padx=2)
+        ttk.Button(carton, text="Preview travel", command=lambda: self.check(whole=True)).pack(side="left", padx=2)
         ttk.Button(carton, text="Run list…", command=self.open_run_list).pack(side="left", padx=2)
         ttk.Button(carton, text="Open selected layer in Check", command=self.open_selected).pack(side="right")
         alignment = ttk.Frame(footer)
         alignment.pack(fill="x", pady=2)
-        ttk.Label(alignment, text="Nudge artwork").pack(side="left", padx=2)
+        self.adjust_mode = tk.StringVar(value="Nudge artwork")
+        ttk.Combobox(alignment, textvariable=self.adjust_mode, state="readonly", width=15,
+                     values=("Nudge artwork", "Jog laser head")).pack(side="left", padx=2)
         self.artwork_step = tk.StringVar(value="0.25")
         ttk.Combobox(alignment, textvariable=self.artwork_step, state="readonly", width=5,
                      values=("0.05", "0.1", "0.25", "0.5", "1")).pack(side="left")
         ttk.Label(alignment, text="mm").pack(side="left", padx=2)
         for label, dx, dy in (("←", -1, 0), ("→", 1, 0), ("↑", 0, 1), ("↓", 0, -1)):
             ttk.Button(alignment, text=label, width=3,
-                       command=lambda dx=dx, dy=dy: self.nudge_artwork(dx, dy)).pack(side="left")
-        ttk.Button(alignment, text="Stop frame", command=lambda: self.app.stop_perimeter()).pack(side="right")
-        ttk.Button(alignment, text="Frame selected tin (1%)", command=self.frame_selected).pack(side="right")
+                       command=lambda dx=dx, dy=dy: self.adjust_position(dx, dy)).pack(side="left")
+        ttk.Button(alignment, text="Use head as tin centre", command=self.capture_centre).pack(side="right")
+        actions = ttk.Frame(footer)
+        actions.pack(fill="x", pady=2)
+        ttk.Button(actions, text="Set shared zero…", command=self.set_shared_zero).pack(side="left")
+        ttk.Button(actions, text="Go to zero", command=self.go_to_zero).pack(side="left")
+        ttk.Button(actions, text="Frame circle (1%)", command=self.frame_selected).pack(side="left", padx=(8, 0))
+        ttk.Button(actions, text="Frame artwork (1%)", command=lambda: self.frame_selected("sticker")).pack(side="left")
+        ttk.Button(actions, text="Stop frame", command=lambda: self.app.stop_perimeter()).pack(side="left")
+        ttk.Button(actions, text="Run selected tin…", command=self.run_selected).pack(side="right")
         ttk.Label(footer, textvariable=self.status, wraplength=720, justify="left").pack(anchor="w", pady=4)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
@@ -116,8 +125,9 @@ class JigWindow(tk.Toplevel):
         self.status.set(f"Saved {self.file}")
         return True
 
-    def open(self):
-        path = filedialog.askopenfilename(parent=self, title="Open tin jig", filetypes=[("Studio tin jig", "*.lpsjig")])
+    def open(self, path=None):
+        path = path or filedialog.askopenfilename(parent=self, title="Open tin jig",
+                                                 filetypes=[("Studio tin jig", "*.lpsjig")])
         if not path:
             return
         try:
@@ -195,9 +205,10 @@ class JigWindow(tk.Toplevel):
                   ("x","Pocket centre X from jig zero (mm)",x,"float"),("y","Pocket centre Y from jig zero (mm)",y,"float"),
                   ("image_dx", "Artwork offset X (mm)", slot.image_dx, "float"),
                   ("image_dy", "Artwork offset Y (mm)", slot.image_dy, "float"),
+                  ("circle_border", "Circle inset per side (mm)", slot.circle_border, "str"),
                   ("angle","Picture clockwise (degrees)",90*layout.rotation(self.index),["0","90","180","270"])]
         values = FormDialog(self,"Edit pocket",fields,
-            intro="Artwork offsets shift every layer in this pocket. The lid centre and shared zero stay in place.").result
+            intro="Artwork offsets leave the lid centre fixed. A blank circle inset uses the guide saved with the job.").result
         if values:
             try:
                 angle=int(values["angle"])
@@ -205,8 +216,12 @@ class JigWindow(tk.Toplevel):
                     raise ValueError("Use 0, 90, 180 or 270 degrees.")
                 if not all(math.isfinite(values[key]) for key in ("image_dx", "image_dy")):
                     raise ValueError("Enter finite artwork offsets.")
+                border = values["circle_border"].strip()
+                if border and (not math.isfinite(float(border)) or float(border) < 0):
+                    raise ValueError("Enter a non-negative circle inset, or leave it blank.")
                 layout.nudge([self.index],values["x"]-x,values["y"]-y)
                 slot.image_dx, slot.image_dy = values["image_dx"], values["image_dy"]
+                slot.circle_border = border
                 slot.enabled = values["enabled"]
                 slot.rot = (angle//90 - (layout.rotation(self.index)-slot.rot)) % 4
                 self.changed()
@@ -263,7 +278,53 @@ class JigWindow(tk.Toplevel):
 
     def changed(self):
         self.dirty = True
-        self.refresh("Jig edited. Check this pocket for updated marks and travel.")
+        self.refresh("Jig edited. Preview or frame this pocket to check the new placement.")
+
+    def adjust_position(self, dx, dy):
+        if self.adjust_mode.get() == "Nudge artwork":
+            self.nudge_artwork(dx, dy)
+            return
+        if self.app._picture_job_in_use():
+            self.status.set("Wait for the laser to finish moving.")
+            return
+        step = float(self.artwork_step.get())
+        self.app.jog(dx * step, dy * step, move_picture=False)
+
+    def jig_ref(self):
+        layout = self.project.layout
+        return dict(file=str(self.file.resolve()) if self.file else None,
+                    datum=[layout.zero, layout.rows, layout.cols, layout.pitch_x, layout.pitch_y, layout.stagger_x])
+
+    def capture_centre(self):
+        app = self.app
+        if self.index == 0 and self.project.layout.zero == "slot1":
+            self.status.set("Tin 1 is the shared reference. Use Set shared zero while the head is at its centre.")
+            return
+        if app._picture_job_in_use() or not app.can_keep_live_jig_zero(self.jig_ref()):
+            self.status.set("Verify the shared zero and wait for the head to be idle at the selected tin’s centre.")
+            return
+        old_x, old_y = self.project.layout.centre(self.index)
+        x, y = app.last_status.wpos[:2]
+        try:
+            self.project.layout.nudge([self.index], x - old_x, y - old_y)
+        except ValueError as exc:
+            self.status.set(str(exc))
+            return
+        self.changed()
+        self.status.set(f"Tin {self.index + 1} centre recorded at X {x:.2f}, Y {y:.2f} mm. Shared zero retained.")
+
+    def set_shared_zero(self):
+        if self.index != 0 and self.project.layout.zero == "slot1":
+            self.status.set("Select tin 1 to set the shared zero. Use head as tin centre for the other tins.")
+            return
+        if self.open_selected(frame=True):
+            self.app.set_origin()
+
+    def go_to_zero(self):
+        if self.app._picture_job_in_use() or not self.app.can_keep_live_jig_zero(self.jig_ref()):
+            self.status.set("Verify the shared jig zero and wait for the laser to become idle.")
+            return
+        self.app.go_origin()
 
     def nudge_artwork(self, dx, dy):
         slot = self.project.layout.slots[self.index]
@@ -277,36 +338,44 @@ class JigWindow(tk.Toplevel):
         self.map_mode.set("Image circle")
         self.check()
 
-    def frame_selected(self):
+    def frame_selected(self, mode="image"):
         app = self.app
-        ref = (app.source_provenance or {}).get("jig_reference") or {}
-        if (self.file is None or ref.get("file") != str(self.file.resolve()) or not app.origin_set or
-                app.status_stale() or not app.last_status or not app.last_status.idle_off or
-                not app.last_status.wpos or any(abs(v) > .01 for v in app.last_status.wpos[:2])):
-            self.status.set("Open a layer from this jig and confirm its shared zero. The head must be idle at X0 Y0.")
+        if not app.can_keep_live_jig_zero(self.jig_ref()):
+            self.status.set("Set the shared zero or recover it in Studio. Wait for the laser to become idle.")
             return
         if not self.open_selected(frame=True):
             return
-        app.run_perimeter("image", parent=self)
+        app.run_perimeter(mode, parent=self, require_circle=(mode == "image"))
         if not app.perim_running:
             self.status.set("No frame is running. See the placement message in Studio.")
             return
         pocket = self.index + 1
-        key = app.check_key("image")
+        key = app.check_key(mode)
         self.status.set(f"Framing pocket {pocket}.")
         def finish():
             if app.perim_running:
                 self.after(100, finish)
-            elif app.completed_checks.get("image") == key:
+            elif app.completed_checks.get(mode) == key:
                 self.status.set(f"Pocket {pocket} frame complete. Head is back at the shared zero.")
             else:
                 self.status.set(f"Pocket {pocket} frame did not complete. See the placement message in Studio.")
         self.after(100, finish)
 
+    def run_selected(self):
+        selected = self.layers.curselection()
+        app = self.app
+        ref = (app.source_provenance or {}).get("jig_reference") or {}
+        if (app._picture_job_in_use() or not selected or self.dirty or ref.get("file") != self.jig_ref()["file"]
+                or ref.get("pocket") != self.index or ref.get("layer") != selected[0]
+                or ref.get("key") != self.project.placement_key(self.index) or not app.ready_items()[4][0]):
+            self.status.set("Frame the selected tin at its current placement before running it.")
+            return
+        app.start_engraving(parent=self)
+
     def open_selected(self, frame=False):
         selected = self.layers.curselection()
-        if not selected or not self.checked:
-            self.status.set("Choose a layer and check its pocket first.")
+        if not selected:
+            self.status.set("Choose a tin with an assigned layer.")
             return
         if self.app._picture_job_in_use():
             self.status.set("Finish the current Studio operation before opening another job.")
@@ -327,7 +396,7 @@ class JigWindow(tk.Toplevel):
 
     def select(self, i):
         self.index = i
-        self.refresh("Choose Check pocket to see its layers and travel from jig zero.")
+        self.refresh("Choose a framing check or preview this pocket.")
 
     def refresh(self, message=None):
         self.cancel_check()

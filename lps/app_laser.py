@@ -718,6 +718,20 @@ class LaserMixin:
         self.worker.submit("restore_position", self.worker.restore_position, st.wpos[:2], st,
                            self.setup_context(), keep_coordinates=True)
 
+    def can_keep_live_jig_zero(self, ref):
+        current = (self.source_provenance or {}).get("jig_reference") or {}
+        st = self.last_status
+        if not (ref.get("datum") and current.get("file") == ref.get("file") and current.get("datum") == ref["datum"]
+                and self.connected and self.origin_set and st and st.idle_off and st.wpos and not self.status_stale()):
+            return False
+        if all(abs(v) <= .01 for v in st.wpos[:2]):
+            return True
+        rec = self.saved_position()
+        saved = ((rec.get("context") or {}).get("source_provenance") or {}).get("jig_reference") or {}
+        return bool(saved.get("file") == ref["file"] and saved.get("datum") == ref["datum"]
+                    and not self.connection_rebooted and not rec.get("reset") and not rec.get("in_flight")
+                    and not rec.get("coordinate_uncertain") and position_memory.matches(st, rec.get("last_idle")))
+
     # ================================================================ events
     def machine_event(self, ev):
         kind = ev[0]
@@ -1221,13 +1235,20 @@ class LaserMixin:
             window.refresh(f"Pocket {index + 1} artwork offset saved. Trace its perimeter again.")
         return True
 
-    def run_perimeter(self, mode, parent=None):
+    def run_perimeter(self, mode, parent=None, require_circle=False):
         if self.layout_pending and not self.gfile:
             self.say("The picture is updating. Choose a check after the preview refreshes.")
             return
         if self.perim_running or jobs.active_runner():
             return
         paths = self.check_paths(mode)
+        if require_circle and mode == "image":
+            paths, guide = self.image_guide()
+            if not paths or not guide.startswith("One circle,"):
+                messagebox.showinfo("Circle unavailable",
+                    guide + "\n\nSet the circle border in Edit pocket, or use Frame artwork for the outline.",
+                    parent=parent or self.root)
+                return
         replay = mode in ("burn", "dry") and self.verified_layout() and bool(self.report["travel"])
         if not paths and not replay:
             self.check_mode = None
@@ -1302,7 +1323,7 @@ class LaserMixin:
             self.perim_lbl.configure(text="Stopping the check. Waiting for queued moves to settle...")
 
     # ================================================================ start / monitor
-    def start_engraving(self):
+    def start_engraving(self, parent=None):
         if jobs.active_runner():
             messagebox.showinfo("Busy", "A job is already running.")
             return
@@ -1339,7 +1360,7 @@ class LaserMixin:
                    + self.placement_review_text(job, self.report))
         if self._pair:
             summary += "\n\nPair geometry matches. Keep the same physical zero and lid position for both passes."
-        d = StartDialog(self.root, summary, bool(self.settings.get("pause_between_layers", True)),
+        d = StartDialog(parent or self.root, summary, bool(self.settings.get("pause_between_layers", True)),
                         len(job.passes) > 1).result
         if not d:
             return
