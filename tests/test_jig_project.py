@@ -220,11 +220,133 @@ class JigProjectTests(unittest.TestCase):
             shifted_folder = reopened.prepare(saved, 4, 0)
         _, _, shifted, _, _, _, meta = picture_jobs.read(shifted_folder)
         jig_project.validate_placement(meta["jig_reference"], shifted)
-        self.assertEqual(shifted.geom.piece_rect, original.geom.piece_rect)
+        np.testing.assert_allclose(shifted.geom.piece_rect,
+                                   np.array(original.geom.piece_rect) + [.3, -.45, .3, -.45])
         self.assertEqual(shifted.material, original.material)
         self.assertAlmostEqual(shifted.geom.x0 - original.geom.x0, .3)
         self.assertAlmostEqual(shifted.geom.yt - original.geom.yt, -.45)
         np.testing.assert_array_equal(shifted.passes[0].cells, original.passes[0].cells)
+
+    def test_full_face_print_alignment_preserves_map_circle_and_native_reopen(self):
+        from lps import outlines
+        piece = dict(name='Measured round stock', shape='circle', w=52.3875, h=52.3875,
+                     origin='center', margins=[0., 0., 0., 0.], corner=0., keepouts=[])
+        raw = Image.new('L', (514, 514), 255)
+        draw = ImageDraw.Draw(raw)
+        draw.ellipse((1, 1, 512, 512), outline=0, width=3)
+        draw.rectangle((170, 230, 330, 270), fill=0)
+        position = dict(fit='whole', art_w=51.4, dx=0., dy=0.)
+        source = planner.compile_job(planner.build_job(raw, self.mat.copy(style='floyd', pitch=.1,
+            power=1000, feed=250), planner.Placement(piece, **position)))
+        folder = jobs.save_job(source, verify.verify_job(source), picture=raw,
+                              extra=dict(placement=position, image_perimeter_border_mm='0.05'),
+                              folder=self.root/'round-source')
+        layer = jig_project.Layer.checked(folder)
+        project = jig_project.Project(tinjig.Layout('Four tins', 2, 2, pitch_x=52.3875,
+                                      pitch_y=52.3875, outside_diameter=52.3875),
+                                      {i: [layer] for i in range(4)})
+        fixed_key = project.placement_key(0)
+        original = project.check(3)[0][0]
+        circle = outlines.circular_image_guide(original, '0.05')[0][0]
+        project.layout.slots[3].image_dx = 2.
+        project.layout.slots[3].image_dy = 1.
+        file = self.root/'aligned.lpsjig'
+        project.save(file)
+        shifted, report, _ = project.check(3)[0]
+        self.assertTrue(report['ok'])
+        self.assertEqual(source.material, shifted.material)
+        self.assertEqual(project.placement_key(0), fixed_key)
+        self.assertEqual(project.layout.centre(0), (0., 0.))
+        self.assertEqual(shifted.clipped_cells, 0)
+        np.testing.assert_array_equal(shifted.passes[0].cells, source.passes[0].cells)
+        moved_circle = outlines.circular_image_guide(shifted, '0.05')[0][0]
+        np.testing.assert_allclose(moved_circle, np.array(circle) + [2., 1.])
+        self.assertEqual(jobs.sha256(folder/'job.json'), layer.digest)
+        native = project.prepare(file, 3, 0)
+        reopened = picture_jobs.read(native)[2]
+        self.assertEqual(jig_project.command_digest(reopened), jig_project.command_digest(shifted))
+        np.testing.assert_array_equal(reopened.passes[0].cells, source.passes[0].cells)
+        # Legacy prepared placement may only continue its own recovery path;
+        # it must not receive permission for a new run after this change.
+        meta = picture_jobs.read(native)[6]['jig_reference']
+        meta['key'] = project.placement_key(3, legacy_alignment=True)
+        with self.assertRaisesRegex(ValueError, 'saved pocket changed'):
+            jig_project.validate_placement(meta, reopened)
+        jig_project.validate_placement(meta, reopened, resume_folder=native)
+
+        # Exercise the actual board arrows and its single perimeter button on
+        # a nearly full-size circle, not only a small logo far from the rim.
+        import queue
+        import threading
+        from lps import machine
+        from tkinter import ttk
+        project.layout.slots[3].image_dx = project.layout.slots[3].image_dy = 0.
+        project.save(file)
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with patch.object(machine.SerialWire, 'open', side_effect=AssertionError('No hardware')):
+                app = App(root, SimpleNamespace(demo=False, picture=None, perimeter=None))
+                self.assertTrue(app.open_saved_job(project.prepare(file, 0, 0)))
+                app.open_tin_jig(file)
+                jig = app._jig_window
+                def wait_preview():
+                    deadline = time.monotonic() + 15
+                    while (jig._preview_after or jig.check_stop) and time.monotonic() < deadline:
+                        root.update()
+                        time.sleep(.01)
+                    self.assertFalse(jig.check_stop, jig.status.get())
+                wait_preview()
+                jig.select(3)
+                wait_preview()
+                self.assertEqual(sum(jig.canvas.type(i) == 'image' for i in jig.canvas.find_all()), 4)
+                self.assertFalse(jig.setup_window.winfo_viewable())
+                def board_buttons(widget):
+                    for child in widget.winfo_children():
+                        if isinstance(child, tk.Toplevel):
+                            continue
+                        if isinstance(child, ttk.Button):
+                            yield child
+                        yield from board_buttons(child)
+                arrows = {button.cget('text'): button for button in board_buttons(jig)
+                          if button.cget('text') in ('←', '→', '↑', '↓')}
+                self.assertEqual(len(arrows), 4)
+                jig.artwork_step.set('1')
+                with patch.object(app, 'jog') as physical_jog:
+                    arrows['→'].invoke()
+                    arrows['→'].invoke()
+                    arrows['↑'].invoke()
+                    physical_jog.assert_not_called()
+                # Even during rebuilding there are four visible prints.
+                self.assertEqual(sum(jig.canvas.type(i) == 'image' for i in jig.canvas.find_all()), 4)
+                wait_preview()
+                np.testing.assert_array_equal(jig.checked[0][0].passes[0].cells, source.passes[0].cells)
+                self.assertEqual(jig.project.placement_key(0), fixed_key)
+                worker = SimpleNamespace(busy=False, tasks=queue.Queue(), quit=threading.Event(),
+                    cancel=threading.Event(), submit=Mock(), trace_progress=Mock(), demo=False, port='TEST', baud=115200)
+                app.worker = worker
+                app.connected = app.origin_set = True
+                app.last_status = machine.parse_status('<Idle|WPos:0,0,0|WCO:0,0,0|FS:0,0>')
+                origin_count = app.origin_count
+                with patch.object(app, 'status_stale', return_value=False), patch(
+                        'tkinter.messagebox.askokcancel', return_value=True):
+                    jig.frame_button.invoke()
+                    self.assertTrue(app.perim_running, jig.status.get())
+                    sent = [call for call in worker.submit.call_args_list if call.args[0] == 'perimeter']
+                    self.assertEqual(len(sent), 1)
+                    np.testing.assert_allclose(sent[0].args[2][0], moved_circle)
+                    app.machine_event(('done', 'perimeter'))
+                    with patch.object(app, 'start_engraving') as start:
+                        jig.run_selected()
+                        start.assert_called_once_with(parent=jig)
+                self.assertEqual(app.origin_count, origin_count)
+                self.assertTrue(app.origin_set)
+                self.assertEqual(app.job.material, source.material)
+                np.testing.assert_array_equal(app.job.passes[0].cells, source.passes[0].cells)
+        finally:
+            for event in root.tk.call('after', 'info'):
+                root.tk.call('after', 'cancel', event)
+            root.destroy()
 
     def test_image_perimeter_offers_and_saves_only_the_selected_artwork_shift(self):
         from lps import machine
@@ -325,15 +447,12 @@ class JigProjectTests(unittest.TestCase):
                 jig = app._jig_window
                 jig.file, jig.project = path, project
                 jig.select(4)
-                jig.adjust_mode.set("Jog laser head")
-                jig.update_adjustment_steps()
-                jig.artwork_step.set("25")
+                jig.head_step.set("25")
                 with patch.object(app, "jog") as jog:
-                    jig.adjust_position(1, 0)
+                    jig.jog_head(1, 0)
                     jog.assert_called_once_with(25., 0., move_picture=False)
                 self.assertEqual(project.layout.slots[4].image_dx, 0)
-                jig.adjust_mode.set("Nudge artwork")
-                jig.update_adjustment_steps()
+                jig.artwork_step.set("0.25")
                 jig.nudge_artwork(0, -1)
                 deadline = time.monotonic() + 5
                 while jig.check_stop and time.monotonic() < deadline:
@@ -361,7 +480,7 @@ class JigProjectTests(unittest.TestCase):
                 with patch.object(app, "can_keep_live_jig_zero", return_value=True):
                     jig.capture_centre()
                 self.assertEqual(project.layout.centre(4), (54.2, -54.1))
-                self.assertEqual(project.layout.slots[4].image_dy, -.25)
+                self.assertEqual(project.layout.slots[4].image_dy, 0.)
                 self.assertEqual(project.layout.centre(0), (0., 0.))
         finally:
             for event in root.tk.call("after", "info"):

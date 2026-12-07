@@ -55,7 +55,7 @@ class Slot:
     enabled: bool = True
     done: bool = False              # burned in this layout run; a done tin can't be nudged
     rot: int = 0                    # this tin's own picture turn, quarter turns (separate from the scan direction)
-    image_dx: float = 0.0           # artwork correction in machine X, relative to the measured lid
+    image_dx: float = 0.0           # rigid print alignment in machine X, from the nominal pocket
     image_dy: float = 0.0           # artwork correction in machine Y, relative to the measured lid
     circle_border: str = ""         # blank uses the guide saved with the assigned job
 
@@ -244,6 +244,11 @@ def tin_piece(layout: Layout, i: int, piece: dict) -> dict:
     if not layout.slots[i].enabled:
         raise ValueError(f"Tin {i + 1} is switched off in this layout.")
     cx, cy = layout.centre(i)
+    # The jig is a placement reference, not a second clipping stencil. Align the
+    # already-sized print (including its printable face/keep-outs) to the real
+    # tin without re-rasterizing it against the nominal pocket centre.
+    cx += layout.slots[i].image_dx
+    cy += layout.slots[i].image_dy
     pc = copy.deepcopy(piece)
     w, h = float(pc["w"]), float(pc["h"])
     zero = "tin 1's centre" if layout.zero == "slot1" else "the layout centre"

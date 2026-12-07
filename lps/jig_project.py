@@ -57,7 +57,7 @@ def rotated_placement(source, placement, rotation, slot):
     dx, dy = placement.get("dx", 0), placement.get("dy", 0)
     for _ in range(rotation):
         dx, dy = dy, -dx
-    result = dict(placement, dx=dx + slot.image_dx, dy=dy + slot.image_dy)
+    result = dict(placement, dx=dx, dy=dy)
     if rotation % 2 and placement.get("art_w"):
         if placement["fit"] in ("whole", "art-exact", "saved-whole"):
             result["art_w"] = source.geom.art_h
@@ -155,7 +155,7 @@ class Project:
                 raise ValueError("Turning this image changes its raster size. Review its rotated size in Studio first.")
             if not rotation and (len(job.passes) != len(source.passes) or any(
                     not np.array_equal(a.cells, b.cells) for a, b in zip(job.passes, source.passes))):
-                raise ValueError("Placement changed the verified burn map. Check the artwork offset and usable lid face.")
+                raise ValueError("The aligned print did not retain its original burn map. The print was not prepared.")
             planner.compile_job(job)
             report = verify.verify_job(job)
             if not report["ok"] or not report["locations"]:
@@ -167,12 +167,14 @@ class Project:
             checked.append((job, report, provenance))
         return checked
 
-    def placement_key(self, index):
+    def placement_key(self, index, *, legacy_alignment=False):
         slot = self.layout.slots[index]
         values = [self.layout.zero, self.layout.centre(index), self.layout.rotation(index),
                   slot.enabled, slot.done, [vars(item) for item in self.layers.get(index, [])]]
         if slot.image_dx or slot.image_dy:
             values.append([slot.image_dx, slot.image_dy])
+            if not legacy_alignment:
+                values.append("rigid-print-alignment-v1")
         if slot.circle_border:
             values.append(slot.circle_border)
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
@@ -216,10 +218,14 @@ class Project:
 def validate_placement(ref, job, window=None, resume_folder=None):
     path, index = Path(ref["file"]), ref["pocket"]
     project = Project.read(path)
+    def matches(project):
+        return (project.placement_key(index) == ref["key"] or
+                (resume_folder is not None and
+                 project.placement_key(index, legacy_alignment=True) == ref["key"]))
     if (window is not None and window.winfo_exists() and window.file == path and
-            window.project.placement_key(index) != ref["key"]):
+            not matches(window.project)):
         raise ValueError("This pocket has changed in the jig editor. Save and reopen the selected layer in Check.")
-    if project.placement_key(index) != ref["key"]:
+    if not matches(project):
         raise ValueError("The saved pocket changed. Open its current layer from Tin jig.")
     if "run_list" in ref:
         from .jig_runlist import check_row
@@ -260,7 +266,7 @@ def preview_artwork_shift(ref, job, window=None):
     tw, th = tinjig.CONTROLLER_TRAVEL
     if max(0, x1) - min(0, x0) > tw or max(0, y1) - min(0, y0) > th:
         raise ValueError("This artwork shift exceeds the controller travel from jig zero.")
-    if (candidate.material != job.material or json.dumps(candidate.piece, sort_keys=True) != json.dumps(job.piece, sort_keys=True)
+    if (candidate.material != job.material or json.dumps(original.piece, sort_keys=True) != json.dumps(job.piece, sort_keys=True)
             or command_digest(candidate) != command_digest(job)):
         raise ValueError("The edit also changes the print setup. Review the job in Flush tin jig.")
     if any(not np.array_equal(a.cells, b.cells) for a, b in zip(candidate.passes, original.passes)):

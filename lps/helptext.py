@@ -259,16 +259,19 @@ a measured size; picking a template replaces the size and rebuilds the job. The 
 which of these applies right now.
 
 # Centring a tin in a jig
-1. In Flush tin jig, select Tin 1. Choose Jog laser head, centre it over Tin 1, and Set shared zero once.
-2. Select another tin by clicking its design. Nudge artwork moves only that design. Jog laser head moves the machine;
+1. In Flush tin jig, select Tin 1. Open Setup → Laser and zero, centre the head, and set shared zero once.
+2. Select another tin by clicking its design. Move print aligns that tin's checked print and circle to the physical
+   tin. It translates the printable face and no-burn areas with the print, without cropping or changing its dots.
+   The nominal pocket reference, other tins and shared zero stay fixed. Jog laser head moves the machine;
    Use head as tin centre records that tin's actual centre relative to Tin 1 without resetting shared zero.
-3. Frame circle checks the circular alignment guide. Frame artwork checks the actual individual outlines.
+3. Choose Circle or Artwork beside Check perimeter. Circle checks the circular alignment guide;
+   Artwork checks the actual individual outlines. Then click Check perimeter.
 4. Run selected tin opens the ordinary Start review. Progress, Pause, Resume and Stop are on the jig screen.
    Next tin selects another unfinished tin; it does not move or start anything.
 
 Choose logo uses the shared Samples & Jobs library and Logos folder. It replaces artwork while retaining the selected
 tin's recipe and placement. Image width includes padding and resizes proportionally; the round stock stays round.
-More setup contains saved jig layouts, source layers and the batch run list. Individual tins keep their own recorded
+Setup contains saved jig layouts, source layers and the batch run list. Individual tins keep their own recorded
 runs. Switching tins does not redefine zero. After a restart or lost position, verify the physical reference again.
 The perimeter cannot see the tin or detect that it moved on the bed."""
 
