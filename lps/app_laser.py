@@ -150,7 +150,7 @@ class LaserMixin:
         ToolTip(self.btn_dot, "Turns on the 1% positioning dot so you can see exactly where the beam is. Nothing "
                               "moves. It turns itself off after 60 s.")
         ttk.Label(jr, text="  step").grid(row=1, column=3)
-        ttk.Combobox(jr, textvariable=self.jog_step, values=["0.1", "0.5", "1", "5", "10", "50"], width=4,
+        ttk.Combobox(jr, textvariable=self.jog_step, values=["0.05", "0.1", "0.5", "1", "5", "10", "50"], width=4,
                      state="readonly").grid(row=1, column=4)
         ttk.Label(jr, text="mm").grid(row=1, column=5)
         self.follow_var = tk.BooleanVar(value=False)
