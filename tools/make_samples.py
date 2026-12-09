@@ -168,8 +168,9 @@ SAMPLES = {
     "lid-test-marks": dict(
         src="saiyan-can/fullbody-aura-v7/operator-photo-2026-10-27-test-marks.jpg", kind="test", date="2026-10-27",
         title="Line tests on the lid",
-        caption="At 300 mm/min: 40% a tad light, 57-60% fine and visible, 80% browning. The brown oval is a slow "
-                "95% test that blistered the inside coating. 57% became the line setting."),
+        caption="At 300 mm/min: 40% a tad light, 57-60% fine and visible, 80% browning. 57% became the line "
+                "setting. The brown oval's settings aren't confirmed. No laser test blistered a lid: the only "
+                "blistered lid was gloss-painted twice and never went under the laser."),
     "lid-raster-swatches": dict(
         src="saiyan-can/raster-test-5/photos/left-end-labelled.jpg", kind="test", date="2026-10-28",
         title="Photo-dot swatches on a lid",
