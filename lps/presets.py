@@ -215,6 +215,29 @@ BUILTIN = [
         power=500, feed=2500, runup=1.8, negative=True, interlace=1, piece="card-portrait",
         test_power=(30, 70), test_speed=(2000, 4000)),
     Material(
+        key="black-tin-red-hill-21", name="Black tin lid - Red Hill pine salve - bright mark #21", badge="PROVEN",
+        style="floyd", look="tin",
+        summary="Bright bare-metal mark on the black Red Hill lids: 100% at 250 mm/min, 0.10 mm rows, "
+                "left to right, one pass.",
+        notes=["Ran on the December 1 RED HILL letter fill and on all four tins in 'tin jig test 2', which Studio "
+               "recorded finished on December 7. Known as swatch #21; which November swatch first carried "
+               "this recipe is still being sorted out in the records.",
+               "Gives a bright silver/stainless mark, not a tone range. Wipe the lid before judging it.",
+               "Same values as the saved four-tin jobs (their preset key is black-tin-forest-products-21)."],
+        power=1000, feed=250, pitch=0.1, interlace=1, thin_pass=False, runup=1.0, row_feed=6000,
+        scan_direction="forward", fast_blank_gaps=True, blank_guard_mm=0.5, blank_min_fast_mm=0.15,
+        piece="tin51face"),
+    Material(
+        key="kraft-tag-borax-20", name="Kraft tag (borax-treated) - Floyd, 20% at 6000", badge="PROVEN",
+        style="floyd", look="cardboard",
+        summary="Dark marks on borax-treated kraft tags: 20% at 6000 mm/min, 0.15 mm rows, one pass.",
+        notes=["December 9 roster at 6000 mm/min and 0.15 mm rows: 5% and 10% about blank, 15% dark grey, "
+               "20% solid black.",
+               "The 38.1 mm Red Hill badge ran with these settings on December 9 and Studio recorded it finished.",
+               "Paper catches fire easily. Never leave it running."],
+        power=200, feed=6000, interlace=1, runup=11.0, piece="square100",
+        test_power=(10, 40), test_speed=(4000, 6000)),
+    Material(
         key="anodized-crisp", name="Black anodized aluminum - crisp dots", badge="START", style="stucki",
         look="anodized",
         summary="Proven 50% / 2500 mm/min energy with sharper Stucki dots for faces and small text.",
@@ -313,8 +336,10 @@ BUILTIN = [
 ]
 
 # Standard row spacing is now 0.15 mm. The PROVEN recipes were proven at 0.10 mm: say so instead of hiding it.
+# Recipes proven at the row spacing they store don't get that note.
+PROVEN_AT_STORED_PITCH = {"black-tin-red-hill-21", "kraft-tag-borax-20"}
 for _m in BUILTIN:
-    if _m.badge == "PROVEN":
+    if _m.badge == "PROVEN" and _m.key not in PROVEN_AT_STORED_PITCH:
         _m.notes = list(_m.notes) + ["Proven at 0.10 mm rows. Studio's standard is now 0.15 mm; set Row spacing to "
                                      "0.10 for the original proven density."]
 
