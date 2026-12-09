@@ -37,7 +37,7 @@ class UndoRedo(unittest.TestCase):
         self.settle()
         # Tristan's kraft badge case: "Whole image" fit with a chosen picture width.
         self.app.fit_var.set('whole')
-        self.app.art_w = 30.0
+        self.app.art_w = 15.0
         self.app.sync_place_fields()
         self.app.changed(0)
         self.settle()
@@ -85,13 +85,40 @@ class UndoRedo(unittest.TestCase):
         a.turn(-1)
         self.settle()
         self.assertEqual(a.rotate, 3)
-        self.assertIsNone(a.art_w)          # the turn cleared the chosen width (the Dec 9 resize)
+        self.assertAlmostEqual(a.art_w, 15.0 * 500 / 900, places=2)   # size kept, now on its side
         self.assertEqual(a.undo(), "break")
         self.settle()
         self.assertEqual(self.state(), before)
         self.assertIn("Undid: Turn", a._said[0])
         self.assertIsNone(a.report, "undo must drop the old check so Run waits for a new one")
         self.assertTrue(self.check()["ok"])
+
+    def test_turn_keeps_the_chosen_size(self):
+        """Dec 9: turning the 38.1 mm kraft badge snapped it back to filling the tag."""
+        a = self.app
+        g = a.job.geom
+        w0, h0 = g.art_w, g.art_h
+        a.turn(-1)
+        self.settle()
+        g = a.job.geom
+        self.assertAlmostEqual(g.art_w, h0, delta=0.2)
+        self.assertAlmostEqual(g.art_h, w0, delta=0.2)
+        a.turn(1)
+        self.settle()
+        self.assertAlmostEqual(a.job.geom.art_w, w0, delta=0.2)
+
+    def test_turn_still_fits_the_piece(self):
+        a = self.app
+        a.art_w = 1000.0                    # far wider than the piece
+        a.sync_place_fields()
+        a.changed(0)
+        self.settle()
+        a.turn(-1)
+        self.settle()
+        x0, y0, x1, y1 = a.job.burn_bbox()
+        pw, ph = a.piece['w'], a.piece['h']
+        self.assertLessEqual(x1 - x0, pw + 0.01)
+        self.assertLessEqual(y1 - y0, ph + 0.01)
 
     def test_redo_brings_the_turn_back(self):
         a = self.app

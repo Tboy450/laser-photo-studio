@@ -349,8 +349,13 @@ class App(PlaceMixin, LaserMixin, HistoryMixin):
     def turn(self, d):
         if self.picture_raw is None:
             return
+        before = self.picture.size if self.picture is not None else None
         self.rotate = (self.rotate + d) % 4
-        if self.fit_var.get() not in ("marks", "art-exact"):
+        if self.fit_var.get() in ("whole", "saved-whole") and self.art_w and before and d % 2:
+            # Keep the chosen size: a quarter turn makes the old height the new width.
+            # layout() still caps it to what fits on the piece.
+            self.art_w = round(self.art_w * before[1] / before[0], 3)
+        elif self.fit_var.get() not in ("marks", "art-exact"):
             self.art_w = None
             self.artw_var.set("")
         self._apply_orientation()
