@@ -701,7 +701,7 @@ class RecoveryDialog(tk.Toplevel):
                        command=lambda dx=dx, dy=dy: self.app.jog(dx * self.step.get(), dy * self.step.get(),
                                                                 move_picture=False)
                        ).pack(side="left", padx=1)
-        ttk.Combobox(row, textvariable=self.step, values=[0.1, 0.2, 0.5, 1.0], width=5, state="readonly").pack(
+        ttk.Combobox(row, textvariable=self.step, values=[0.05, 0.1, 0.2, 0.5, 1.0], width=5, state="readonly").pack(
             side="left", padx=4)
         ttk.Label(row, text="mm").pack(side="left")
         ttk.Button(s2, text="Confirm head at the stop point", command=self.declare).pack(

@@ -246,6 +246,48 @@ class SetupRestoreUI(unittest.TestCase):
             time.sleep(.01)
         self.fail("Demo UI did not reach expected state")
 
+    def test_fine_jog_005_in_main_and_recovery_keeps_job_zero(self):
+        from lps.dialogs import RecoveryDialog
+        a = self.app
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        def find(widget, kind, option, value):
+            return next(w for w in descendants(widget)
+                        if w.winfo_class() == kind and str(w.cget(option)) == str(value))
+
+        main = find(self.root, "TCombobox", "textvariable", a.jog_step)
+        self.assertEqual(tuple(main.cget("values")), ("0.05", "0.1", "0.5", "1", "5", "10", "50"))
+        a.connect()
+        self.until(lambda: a.connected and a.last_status is not None and not a.worker.busy)
+        with patch("lps.app_laser.messagebox.askyesno", return_value=True):
+            a.set_origin()
+        self.until(lambda: a.origin_set and not a.worker.busy and a.worker.tasks.empty())
+        before = (a.origin_count, tuple(a.worker.ctrl.wco))
+        main.current(0)
+        a.follow_var.set(False)
+        find(main.master, "TButton", "text", "Right").invoke()
+        self.until(lambda: (a.last_status and a.last_status.wpos and a.last_status.state == "Idle"
+                            and abs(a.last_status.wpos[0] - 0.05) < 0.001 and not a.worker.busy))
+
+        win = RecoveryDialog(a, self.folder, {"phase": "stopped", "resume": {"expected_start": [0, 0]}})
+        try:
+            box = find(win, "TCombobox", "textvariable", win.step)
+            self.assertEqual(tuple(float(v) for v in box.cget("values")), (0.05, 0.1, 0.2, 0.5, 1.0))
+            box.current(0)
+            win.step.set(0.05)
+            find(win, "TButton", "text", "<").invoke()
+            self.until(lambda: (a.last_status and a.last_status.wpos and a.last_status.state == "Idle"
+                                and abs(a.last_status.wpos[0]) < 0.001 and not a.worker.busy))
+        finally:
+            win.close()
+        self.assertEqual((a.origin_count, tuple(a.worker.ctrl.wco)), before)   # job zero never moved
+        self.assertTrue(a.origin_set)
+        self.assertEqual(a.worker.ctrl.burns, [])                                # laser never fired
+
     def test_restore_button_keeps_inspection_park_and_original_job_zero(self):
         a = self.app
         a.connect()
