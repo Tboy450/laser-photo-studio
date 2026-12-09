@@ -13,6 +13,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import __version__, gcodeinfo, helptext, imaging, job_package, jobs, planner, presets, verify, windows_drop
+from .app_history import HistoryMixin
 from .app_laser import LaserMixin
 from .app_place import PlaceMixin
 from .dialogs import FormDialog, LidLadderDialog, TestGridDialog
@@ -27,7 +28,7 @@ GROUPS = (("MINE", "My presets"), ("PROVEN", "Proven on your U20"),
 STYLE_KEYS = list(STYLES)
 
 
-class App(PlaceMixin, LaserMixin):
+class App(PlaceMixin, LaserMixin, HistoryMixin):
     def __init__(self, root: tk.Tk, args):
         self.root = root
         root.title(f"Laser Photo Studio {__version__}  -  Tronxy Ultrabot U20")
@@ -75,8 +76,10 @@ class App(PlaceMixin, LaserMixin):
         self.source_provenance = None
         self._loading = False
         self._closing = False
+        self._history_init()
         self.init_machine_state()
         self._build_ui()
+        self._history_bind()
         self.select_material(self.mat.key)
         self.root.after(60, self._drain)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -112,6 +115,11 @@ class App(PlaceMixin, LaserMixin):
               foreground="header_ink", background="header").pack(side="left", pady=8)
         ttk.Button(top, text="Settings", command=self.open_settings).pack(side="right", padx=(4, 10))
         ttk.Button(top, text="Guide", command=lambda: self.open_help()).pack(side="right", padx=4)
+        self.redo_btn = ttk.Button(top, text="Redo", width=6, command=self.redo)
+        self.redo_btn.pack(side="right", padx=4)
+        self.undo_btn = ttk.Button(top, text="Undo", width=6, command=self.undo)
+        self.undo_btn.pack(side="right", padx=4)
+        self._history_buttons()
         names = {k: v["name"] for k, v in THEMES.items()}
         self.theme_var = tk.StringVar(value=names.get(self.settings.get("theme", "light"), names["light"]))
         tb = ttk.Combobox(top, textvariable=self.theme_var, state="readonly", width=25, values=list(names.values()))
@@ -485,6 +493,7 @@ class App(PlaceMixin, LaserMixin):
         self.show_saved_size()
         self.update_check_panel()
         self.refresh_laser_page()
+        self._history_reset()
         self.say('Pocket loaded at the existing jig zero. Verify its placement.'
                  if keep_jig_zero else 'Test grid loaded and verified. Material and Size are available.' if grid
                  else 'Editable job loaded and verified. Picture controls are live; establish job zero for this setup.', 'ok')
@@ -1172,6 +1181,7 @@ class App(PlaceMixin, LaserMixin):
         if self._build_after:
             self.root.after_cancel(self._build_after)
         self._build_after = self.root.after(delay, self._start_build)
+        self._history_touch()
         if self.check_mode in ("image", "sticker"):
             self.preview.refresh()
         self.refresh_laser_page()
@@ -1300,7 +1310,8 @@ class App(PlaceMixin, LaserMixin):
             self.preview.set_job(job)
             self.update_check_panel()
             self.refresh_laser_page()
-            self.say("Preview updated." + ("" if self.nb.index("current") >= 3 else " Next: size & placement."))
+            note, self._hist_note = self._hist_note, ""
+            self.say(note + "Preview updated." + ("" if self.nb.index("current") >= 3 else " Next: size & placement."))
             if self.nb.index("current") >= 3:
                 self.check_job()
         elif kind == "compiled":
