@@ -82,3 +82,20 @@ class SampleEvidence(unittest.TestCase):
             self.assertFalse(any(w.winfo_class()=='TButton' and w.cget('text')=='Save test record' for w in widgets))
             dialog.destroy()
         finally:root.destroy()
+
+
+class SampleCaptionCorrections(unittest.TestCase):
+    """Tristan, Nov 21 2026: no laser test blistered a lid. The only blistered lid was gloss-painted
+    twice and never went under the laser. Keep the disproved claim out of the sample captions."""
+
+    def test_no_caption_blames_blistering_on_a_laser_test(self):
+        import json
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        index = json.loads((root / "assets" / "samples" / "index.json").read_text(encoding="utf-8"))
+        captions = [rec.get("caption", "") for rec in index["samples"].values()]
+        captions += [line for line in (root / "tools" / "make_samples.py").read_text(encoding="utf-8").splitlines()]
+        for text in captions:
+            self.assertNotIn("test that blistered", text)
+        lid = index["samples"]["lid-test-marks"]["caption"]
+        self.assertIn("never went under the laser", lid)
