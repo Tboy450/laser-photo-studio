@@ -582,6 +582,7 @@ class App(PlaceMixin, LaserMixin):
         adv.pack(fill="x", pady=4)
         self.adv_vars = {}
         self.adv_labels = {}
+        self.adv_rows = {}
         grid = ttk.Frame(adv)
         grid.pack(fill="x")
         fields = [("feed", "Speed (mm/min)", 1, 6000, 50), ("power", "Power (%)", 1, 100, 1),
@@ -592,7 +593,8 @@ class App(PlaceMixin, LaserMixin):
                   ("halftone_cell", "Halftone dot spacing (mm)", 0.2, 2.0, 0.1), ("runup", "Run-up (mm)", 0.5, 15, 0.1)]
         for i, (k, label, lo, hi, inc) in enumerate(fields):
             self.adv_labels[k] = label
-            ttk.Label(grid, text=label).grid(row=i, column=0, sticky="w", pady=1)
+            name_lbl = ttk.Label(grid, text=label)
+            name_lbl.grid(row=i, column=0, sticky="w", pady=1)
             v = tk.StringVar()
             sp = ttk.Spinbox(grid, from_=lo, to=hi, increment=inc, textvariable=v, width=6,
                              command=self._adv_changed)
@@ -602,6 +604,7 @@ class App(PlaceMixin, LaserMixin):
             self.adv_vars[k] = (v, sp)
             hint = ttk.Label(grid, style="Small.TLabel")
             hint.grid(row=i, column=2, sticky="w", padx=(8, 0))
+            self.adv_rows[k] = (name_lbl, sp, hint)
             v.trace_add("write", lambda *a, k=k, v=v, hint=hint: hint.configure(text=adv_hint(k, v.get())))
         self.energy_lbl = wrap_label(adv, "", style="Small.TLabel")
         self.energy_lbl.pack(anchor="w", pady=(6, 0))
@@ -658,8 +661,9 @@ class App(PlaceMixin, LaserMixin):
         self.rule_box.pack(anchor="w", pady=(6, 0))
         self.rule_box.bind("<<ComboboxSelected>>", lambda e: self._adv_changed())
         self.thin_var = tk.BooleanVar()
-        ttk.Checkbutton(adv, text="Thin-line pass for lettering (max 30%)", variable=self.thin_var,
-                        command=self._adv_changed).pack(anchor="w", pady=(4, 0))
+        self.thin_check = ttk.Checkbutton(adv, text="Thin-line pass for lettering (max 30%)", variable=self.thin_var,
+                                          command=self._adv_changed)
+        self.thin_check.pack(anchor="w", pady=(4, 0))
         row = ttk.Frame(adv)
         row.pack(fill="x", pady=(8, 0))
         ttk.Button(row, text="Save as my preset...", command=self.save_preset).pack(side="left")
@@ -672,6 +676,22 @@ class App(PlaceMixin, LaserMixin):
         ttk.Button(f, text="Continue a stopped lid ladder...", command=self.continue_ladder).pack(anchor="w",
                                                                                                  pady=(6, 0))
         self._next(f, "Next: size & placement  >", 2)
+
+    LAYER_ONLY_FIELDS = ("tp1", "tp2", "tp3")
+
+    def show_layer_controls(self, layered):
+        """The plank layer recipe and layer powers only appear for the Layered (pine plank) style.
+
+        Hiding keeps their values. The tone cut sliders are already shown only for this style by
+        sync_picture_edit_mode()."""
+        for key in self.LAYER_ONLY_FIELDS:
+            for widget in self.adv_rows.get(key, ()):
+                widget.grid() if layered else widget.grid_remove()
+        if layered:
+            if not self.rule_box.winfo_manager():
+                self.rule_box.pack(anchor="w", pady=(6, 0), before=self.thin_check)
+        else:
+            self.rule_box.pack_forget()
 
     def _fill_tree(self):
         self.tree.delete(*self.tree.get_children())
@@ -915,6 +935,7 @@ class App(PlaceMixin, LaserMixin):
         self._accepted_advanced = {key: var.get() for key, (var, _) in self.adv_vars.items()}
         self.rule_var.set(self.rule_box["values"][1 if tuple(m.layer_rule) == ((1, 0), (2, 1), (3, 2)) else 0])
         self.rule_box.state(["!disabled"] if m.style == "layers" else ["disabled"])
+        self.show_layer_controls(m.style == "layers")
         self.thin_var.set(m.thin_pass)
         self.scan_var.set("Alternating rows" if m.scan_direction == "alternating" else "Left to right only")
         self.return_var.set(str(m.row_feed))
