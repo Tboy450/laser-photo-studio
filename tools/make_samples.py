@@ -230,7 +230,45 @@ SAMPLES["red-hill-speed-floor"] = {'src': str(Path.home() / "Documents" / "Codex
               'limitations': 'Physical test of one used lid, not a repeatable production recipe or '
                              'firmware diagnosis. Wipe state unknown.'}}
 
+KRAFT_TAG = Path.home() / "Documents" / "Codex" / "pine salve - red hill" / "tests" / "kraft-tag-borax-2026-12-04"
+SAMPLES["kraft-roster"] = {
+    'src': str(KRAFT_TAG / "01 - Kraft tag roster" / "photos" / "2026-12-09-kraft-borax-roster-5-10-15-20.webp"),
+    'source_label': 'kraft-tag-borax-2026-12-04/01 - Kraft tag roster/photos/2026-12-09-kraft-borax-roster-5-10-15-20.webp',
+    'kind': 'test', 'date': '2026-12-09', 'crop': (0.0, 0.24, 0.82, 0.77),
+    'title': 'Kraft tag roster: 5, 10, 15, 20%',
+    'caption': 'Borax-treated kraft tag at 6000 mm/min and 0.15 mm rows. 5% and 10% left almost nothing, '
+               '15% is dark grey and 20% solid black.',
+    'evidence': {'state': 'Physical test',
+                 'basis': 'Saved roster job and operator photo.',
+                 'job': '2026-12-09_020707_Kraft-tag---5-10-15-20-percent (finished 02:09:41)',
+                 'substrate': 'Kraft paper tag treated with borax.',
+                 'power_pct': '5, 10, 15 and 20%; S1000 scale',
+                 'commanded_feed': '6000',
+                 'row_pitch': '0.15 mm',
+                 'passes': '1',
+                 'result': '5% and 10% about blank, 15% dark grey, 20% solid black.',
+                 'limitations': 'One tag. Paper and borax treatment vary.'}}
+SAMPLES["kraft-badge"] = {
+    'src': str(KRAFT_TAG / "02 - Red Hill tag logo" / "photos" / "2026-12-09-borax-kraft-badge-20pct-turned-left.webp"),
+    'source_label': 'kraft-tag-borax-2026-12-04/02 - Red Hill tag logo/photos/2026-12-09-borax-kraft-badge-20pct-turned-left.webp',
+    'kind': 'result', 'date': '2026-12-09', 'crop': (0.18, 0.08, 0.88, 0.75),
+    'title': 'Red Hill badge on a kraft tag',
+    'caption': '38.1 mm badge with this preset: 20% at 6000 mm/min, 0.15 mm rows, Floyd-Steinberg, one pass.',
+    'evidence': {'state': 'Physical test',
+                 'basis': 'Saved job and operator photo.',
+                 'job': '2026-12-09_023606_Red-Hill-kraft-badge-38.1-mm---turned-le (finished 03:07:15)',
+                 'substrate': 'Kraft paper tag treated with borax.',
+                 'power_pct': '20%; S200',
+                 'commanded_feed': '6000',
+                 'row_pitch': '0.15 mm',
+                 'passes': '1',
+                 'result': 'Dark, even marks; lettering and trees readable.',
+                 'limitations': 'One tag.'}}
+
 SETS = {
+    "kraft-tag-borax-20": dict(
+        items=["kraft-roster", "kraft-badge"],
+        note="The roster that picked 20%, and the badge burned with it."),
     "pine-layers": dict(
         items=["pine-ladder", "pine-grid", "dragon-chart", "dragon-test12", "np-source", "np-final", "np-l1",
                "np-l2", "np-sign", "pine-grid-chart", "dragon-compare", "dragon-source", "mural-lesson"],
