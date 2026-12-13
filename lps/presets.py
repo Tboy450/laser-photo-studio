@@ -235,7 +235,7 @@ BUILTIN = [
                "20% solid black.",
                "The 38.1 mm Red Hill badge ran with these settings on December 9 and Studio recorded it finished.",
                "Paper catches fire easily. Never leave it running."],
-        power=200, feed=6000, interlace=1, runup=11.0, piece="square100",
+        power=200, feed=6000, interlace=1, runup=11.0, piece="kraft-tag",
         test_power=(10, 40), test_speed=(4000, 6000)),
     Material(
         key="anodized-crisp", name="Black anodized aluminum - crisp dots", badge="START", style="stucki",
@@ -374,6 +374,9 @@ PIECES = {
                     margins=(5.0, 5.0, 5.0, 5.0), corner=0.0, keepouts=[]),
     "square100": dict(name="Square 100 x 100 mm (generic; 3 mm margins)", shape="rect", w=100.0, h=100.0, origin="lower-left",
                       margins=(3.0, 3.0, 3.0, 3.0), corner=0.0, keepouts=[]),
+    "kraft-tag": dict(name="Kraft tag 2 3/16 in (55.56 mm square, centre zero)", shape="rect",
+                      w=55.5625, h=55.5625, origin="center", margins=(0.0, 0.0, 0.0, 0.0), corner=0.0,
+                      keepouts=[]),
     "custom": dict(name="Custom size", shape="rect", w=100.0, h=100.0, origin="lower-left",
                    margins=(3.0, 3.0, 3.0, 3.0), corner=0.0, keepouts=[]),
 }
