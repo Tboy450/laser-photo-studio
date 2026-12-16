@@ -561,6 +561,7 @@ def trace_outline(g: Grbl, paths, feed: int = 1500, cancel=None, progress=None, 
                 g.command(f'G1 F{int(feed)} M5 S{POINTER_S}')
                 require_off(g,POINTER_S)
                 g.command('M4 S0')
+            previous = path[0]
             for x,y in path[1:]:
                 if cancel.is_set(): break
                 if g.reset_seen:
@@ -575,8 +576,18 @@ def trace_outline(g: Grbl, paths, feed: int = 1500, cancel=None, progress=None, 
                     if status: status(st)
                     if progress: progress(step,total,f'shape {n}', 'tracing')
                     last_progress=now
+                # A long move followed by many tiny edges can fill GRBL's planner
+                # while that move is still running. An ordinary command then hits
+                # its acknowledgement timeout. Let long legs settle before queuing
+                # the next corner; keep the same vertices, feed and dynamic power.
+                if math.dist(previous, (x, y)) * 60 / feed >= 2.0:
+                    g.wait_idle(cancel=cancel, status=status)
+                previous = (x, y)
             g.command('M5 S0')
-            g.wait_idle(status=status)
+            st = g.wait_idle(status=status)
+            if not cancel.is_set() and (g.reset_seen or not st.wpos
+                                        or math.dist(st.wpos[:2], path[-1]) > 0.05):
+                raise ControllerError('Outline endpoint could not be confirmed; check not approved.')
         if cancel.is_set():
             raise ControllerError('Outline check cancelled; it has not been approved.')
         completed=True
