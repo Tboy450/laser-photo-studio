@@ -10,6 +10,8 @@ from pathlib import Path
 
 import numpy as np
 
+from PIL import Image
+
 from . import imaging, job_package, jobs, picture_jobs, planner, tinjig, verify
 
 
@@ -50,7 +52,7 @@ def revised_layer(layer, *, artwork=None, width=None):
     folder = jobs.save_job(job, report, picture=raw, extra=dict(placement=position, look=look,
         keep_proportions=True, image_perimeter_border_mm=provenance['image_perimeter_border_mm'],
         pair_check_required=provenance.get('pair_check_required', False), source_provenance=extra_source))
-    return Layer.checked(folder)
+    return Layer.checked(folder, card=source.piece.get('shape') != 'circle')
 
 
 def rotated_placement(source, placement, rotation, slot):
@@ -67,6 +69,60 @@ def rotated_placement(source, placement, rotation, slot):
     return result
 
 
+def turned_picture(raw, cells, size, pitch, turn, blank):
+    """The picture turned about its middle (degrees counter-clockwise) onto a canvas of size cells, at the same scale."""
+    (cols, rows), (wide, high) = cells, size
+    kx, ky = raw.width / cols, raw.height / rows
+    k = min(16, max(1, math.ceil(max(kx, ky) - 1e-9)))
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    move = (kx * c / k, -kx * s / k, kx * (cols - wide * c + high * s) / 2,
+            ky * s / k, ky * c / k, ky * (rows - wide * s - high * c) / 2)
+
+    def turned(im, how, fill):
+        return im.transform((wide * k, high * k), Image.Transform.AFFINE, move, how, fillcolor=fill)
+    if "A" in raw.getbands() or "transparency" in raw.info:
+        full = raw.convert("RGBA")
+        solid = Image.new("RGBA", full.size, (blank,) * 3 + (255,))
+        solid.alpha_composite(full)
+        out = turned(solid.convert("RGB"), Image.Resampling.BICUBIC, (blank,) * 3)
+        out.putalpha(turned(full.getchannel("A"), Image.Resampling.BILINEAR, 0))
+        return out
+    flat = raw if raw.mode == "L" else raw.convert("RGB")
+    return turned(flat, Image.Resampling.BICUBIC, blank if flat.mode == "L" else (blank,) * 3)
+
+
+def placed_artwork(layout, index, raw, source, look, placement):
+    """One pocket's picture, piece and placement: quarter turns first, then a card's own small turn."""
+    slot, rotation, g = layout.slots[index], layout.rotation(index), source.geom
+    image = imaging.orient(raw, rotation, False)
+    where = rotated_placement(source, placement, rotation, slot)
+    cells = (g.rows, g.cols) if rotation % 2 else (g.cols, g.rows)
+    turn = slot.image_turn
+    if not turn:
+        return image, source.piece, where, cells
+    if where.get("fit") != "whole" or source.piece.get("keepouts"):
+        raise ValueError("This picture can't be turned. Set its size as an ordinary whole picture without keep-out areas.")
+    card = tinjig.card_piece(*layout.card, slot.tilt)
+    piece = dict(source.piece, w=card["w"], h=card["h"], outline=card["outline"])
+    x0, y0, x1, y1 = planner.usable_rect(piece)
+    c, s = abs(math.cos(math.radians(turn))), abs(math.sin(math.radians(turn)))
+
+    def room(n, other, usable):                     # an even number of cells more, so nothing moves by half a cell
+        more = 2 * math.ceil((n * c + other * s - n) / 2 - 1e-9)
+        while more and (n + more) * g.pitch > usable:
+            more -= 2
+        while (n + more) * g.pitch > usable + 1e-9:
+            more -= 2
+        return n + more
+    size = room(cells[0], cells[1], x1 - x0), room(cells[1], cells[0], y1 - y0)
+    blank = 0 if look.get("negative", source.material.negative) else 255
+    image = turned_picture(image, cells, size, g.pitch, turn, blank)
+    dx, dy = where.get("dx", 0), where.get("dy", 0)
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    where.update(art_w=size[0] * g.pitch, dx=dx * c - dy * s, dy=dx * s + dy * c)
+    return image, piece, where, size
+
+
 @dataclass(frozen=True)
 class Layer:
     path: str
@@ -74,7 +130,7 @@ class Layer:
     name: str
 
     @classmethod
-    def checked(cls, path):
+    def checked(cls, path, card=False):
         path = Path(path).resolve()
         if path.is_dir():
             path /= "job.json"
@@ -84,7 +140,9 @@ class Layer:
         _, _, job, _, _, _, provenance = picture_jobs.read(folder)
         if provenance.get("jig_reference"):
             raise ValueError("Assign the original layer job. This copy has already been placed in a jig.")
-        if job.piece.get("shape") != "circle":
+        if card and (job.piece.get("shape") == "circle" or not job.piece.get("outline")):
+            raise ValueError("Choose a job made for this card shape.")
+        if not card and job.piece.get("shape") != "circle":
             raise ValueError("Choose a job with a round tin in Size.")
         return cls(str(path), jobs.sha256(path), job.name)
 
@@ -144,16 +202,14 @@ class Project:
             slot = self.layout.slots[index]
             if slot.circle_border:
                 provenance = dict(provenance, image_perimeter_border_mm=slot.circle_border)
-            piece = tinjig.tin_piece(self.layout, index, source.piece)
             rotation = self.layout.rotation(index)
-            positioned = rotated_placement(source, placement, rotation, slot)
-            image = imaging.orient(raw, rotation, False)
+            image, own_piece, positioned, expected = placed_artwork(self.layout, index, raw, source, look, placement)
+            piece = tinjig.tin_piece(self.layout, index, own_piece)
             job = planner.build_job(image, source.material, planner.Placement(piece, **positioned), look,
                                     name=f"Pocket {index + 1} - {source.name}", legacy_round_margins=True)
-            expected = (source.geom.rows, source.geom.cols) if rotation % 2 else (source.geom.cols, source.geom.rows)
             if (job.geom.cols, job.geom.rows) != expected:
                 raise ValueError("Turning this image changes its raster size. Review its rotated size in Studio first.")
-            if not rotation and (len(job.passes) != len(source.passes) or any(
+            if not rotation and not slot.image_turn and (len(job.passes) != len(source.passes) or any(
                     not np.array_equal(a.cells, b.cells) for a, b in zip(job.passes, source.passes))):
                 raise ValueError("The aligned print did not retain its original burn map. The print was not prepared.")
             planner.compile_job(job)
@@ -177,6 +233,10 @@ class Project:
                 values.append("rigid-print-alignment-v1")
         if slot.circle_border:
             values.append(slot.circle_border)
+        if self.layout.card:
+            values.append([list(self.layout.card), slot.tilt])
+            if slot.image_turn:
+                values.append(["artwork-turn-v1", slot.image_turn])
         return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
 
     def prepare(self, path, index, layer_number, *, run_list=None):
@@ -192,16 +252,15 @@ class Project:
             raise ValueError("This pocket exceeds controller travel from jig zero. Adjust Layout.")
         layer = self.layers[index][layer_number]
         raw, _, source, _, look, placement, _ = originals[layer]
-        rotation = self.layout.rotation(index)
-        image = imaging.orient(raw, rotation, False)
         layout = self.layout
+        image, _, positioned, _ = placed_artwork(layout, index, raw, source, look, placement)
         datum = [layout.zero, layout.rows, layout.cols, layout.pitch_x, layout.pitch_y, layout.stagger_x]
         ref = dict(file=str(Path(path).resolve()), pocket=index, key=self.placement_key(index), datum=datum,
                    layer=layer_number, commands=command_digest(job))
         if run_list is not None:
             ref.update(run_list=run_list, layer_digest=layer.digest)
         return jobs.save_job(job, report, picture=image, extra=dict(
-            placement=rotated_placement(source, placement, rotation, layout.slots[index]), look=look,
+            placement=positioned, look=look,
             keep_proportions=provenance["keep_proportions"],
             image_perimeter_border_mm=provenance["image_perimeter_border_mm"],
             pair_check_required=bool(provenance.get("pair_check_required") and len(self.layers[index]) < 2),
@@ -211,6 +270,10 @@ class Project:
     def neighbouring_pockets(self, index, diameter):
         """Occupied-space warning assumes other enabled pockets carry the same outside diameter."""
         here = self.layout.centre(index)
+        if self.layout.card:
+            w, h = self.layout.card[:2]
+            return [i + 1 for i in self.layout.enabled() if i != index
+                    and abs(here[0] - self.layout.centre(i)[0]) < w and abs(here[1] - self.layout.centre(i)[1]) < h]
         return [i + 1 for i in self.layout.enabled() if i != index
                 and math.dist(here, self.layout.centre(i)) < diameter - 1e-7]
 
@@ -226,7 +289,7 @@ def same_datum(a, b):
         layouts = [left.layout.to_dict(), right.layout.to_dict()]
         for layout in layouts:
             for slot in layout['slots']:
-                for key in ('image_dx', 'image_dy', 'circle_border'):
+                for key in ('image_dx', 'image_dy', 'circle_border', 'tilt', 'image_turn'):
                     slot.pop(key, None)
         # Print nudges change the toolpath, not the physical shared datum.
         # Placement/command checks still invalidate their individual frames.

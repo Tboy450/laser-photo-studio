@@ -58,6 +58,8 @@ class Slot:
     image_dx: float = 0.0           # rigid print alignment in machine X, from the nominal pocket
     image_dy: float = 0.0           # artwork correction in machine Y, relative to the measured lid
     circle_border: str = ""         # blank uses the guide saved with the assigned job
+    tilt: float = 0.0               # card jigs: how far this card sits turned on the bed, degrees counter-clockwise
+    image_turn: float = 0.0         # card jigs: extra turn of the artwork beyond how its job was made, counter-clockwise
 
 
 @dataclass
@@ -74,12 +76,19 @@ class Layout:
     slots: list = field(default_factory=list)
     stagger_x: float = 0.0          # shift odd-numbered row indices to match measured staggered pockets
     outside_diameter: float | None = None  # physical tin OD, independent of engraving and pocket spacing
+    card: list | None = None        # [width, height, corner radius] mm for a jig of flat cards; None is round tins
 
     def __post_init__(self):
         if self.zero not in ZERO_MODES:
             raise ValueError(f"Layout zero must be one of {ZERO_MODES}.")
         if self.outside_diameter is not None and not 0 < self.outside_diameter <= 200:
             raise ValueError("Tin outside diameter must be greater than zero and at most 200 mm.")
+        if self.card is not None:
+            if len(self.card) != 3 or not all(math.isfinite(v) for v in self.card):
+                raise ValueError("A card needs its width, height and corner radius in millimetres.")
+            w, h, corner = self.card
+            if not (0 < w <= 200 and 0 < h <= 200 and 0 <= corner <= min(w, h) / 2):
+                raise ValueError("Card width and height must be greater than zero and at most 200 mm.")
         if not (1 <= self.cols <= 12 and 1 <= self.rows <= 12):
             raise ValueError("A layout is 1-12 columns by 1-12 rows.")
         if not (10.0 <= self.pitch_x <= 200.0 and 10.0 <= self.pitch_y <= 200.0):
@@ -92,8 +101,10 @@ class Layout:
         if positions != {(r, c) for r in range(self.rows) for c in range(self.cols)}:
             raise ValueError("Each pocket must occupy a distinct row and column in the layout.")
         if any(not math.isfinite(v) for v in (self.group_dx, self.group_dy, self.stagger_x,
-                *(value for s in self.slots for value in (s.dx, s.dy, s.image_dx, s.image_dy)))):
+                *(value for s in self.slots for value in (s.dx, s.dy, s.image_dx, s.image_dy, s.tilt, s.image_turn)))):
             raise ValueError("Pocket and group offsets must be finite distances.")
+        if any(abs(s.image_turn) > 15 or (s.image_turn and self.card is None) for s in self.slots):
+            raise ValueError("Only a card's artwork can be turned, by up to 15 degrees.")
         if any(type(s.rot) is not int or not 0 <= s.rot <= 3 for s in self.slots):
             raise ValueError("Picture orientation must be a quarter turn.")
         for slot in self.slots:
@@ -120,6 +131,25 @@ class Layout:
         s = self.slots[i]
         bx, by = self.base(i)
         return round(bx + self.group_dx + s.dx, 6), round(by + self.group_dy + s.dy, 6)
+
+    @property
+    def noun(self) -> str:
+        return "Card" if self.card else "Tin"
+
+    def card_dots(self, i: int, inset: float = 10.0) -> list:
+        """Four spots inside card i, near its corners at its own tilt, following Move print."""
+        path = self.card_path(i)
+        px, py = (sum(p[k] for p in path[:-1]) / (len(path) - 1) for k in (0, 1))
+        a, b = max(0.0, self.card[0] / 2 - inset), max(0.0, self.card[1] / 2 - inset)
+        c, s = math.cos(math.radians(self.slots[i].tilt)), math.sin(math.radians(self.slots[i].tilt))
+        return [(round(px + x * c - y * s, 3), round(py + x * s + y * c, 3)) for x, y in ((-a, b), (a, b), (a, -b), (-a, -b))]
+
+    def card_path(self, i: int, *, print_aligned: bool = True) -> list:
+        """Card i's real rounded edge at its own tilt, closed. It follows Move print unless told otherwise."""
+        s, (x, y) = self.slots[i], self.centre(i)
+        if print_aligned:
+            x, y = x + s.image_dx, y + s.image_dy
+        return [(x + px, y + py) for px, py in card_shape(*self.card, s.tilt)]
 
     def rotation(self, i: int) -> int:
         """Quarter turns for tin i's picture: its own turn, plus a half turn on alternate rows if flipped.
@@ -154,9 +184,11 @@ class Layout:
     def to_dict(self) -> dict:
         data = dataclasses.asdict(self)
         for slot in data["slots"]:
-            for key in ("image_dx", "image_dy", "circle_border"):
+            for key in ("image_dx", "image_dy", "circle_border", "tilt", "image_turn"):
                 if not slot[key]:
                     del slot[key]
+        if data["card"] is None:
+            del data["card"]
         return data
 
     @staticmethod
@@ -173,6 +205,21 @@ class Layout:
                 raise ValueError("Unsupported tin settings: " + ", ".join(sorted(bad)))
             slots.append(Slot(**s))
         return Layout(**{**{k: v for k, v in d.items() if k != "slots"}, "slots": slots})
+
+
+def card_shape(w: float, h: float, corner: float, tilt: float = 0.0) -> list:
+    """A rounded rectangle centred on 0,0 and turned by tilt degrees, as a closed path."""
+    from .outlines import rounded_box_path
+    c, s = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
+    return [(x * c - y * s, x * s + y * c) for x, y in rounded_box_path((-w / 2, -h / 2, w / 2, h / 2), corner)]
+
+
+def card_piece(w: float, h: float, corner: float, tilt: float = 0.0, name: str = "Card") -> dict:
+    """The card as an ordinary Studio piece with its true (turned) outline; job zero at its centre."""
+    path = card_shape(w, h, corner, tilt)
+    hw, hh = max(x for x, _ in path), max(y for _, y in path)
+    return dict(name=name, shape="rect", w=round(2 * hw, 4), h=round(2 * hh, 4), origin="center", margins=[0, 0, 0, 0],
+                corner=0, keepouts=[], outline=[[round(x + hw, 4), round(y + hh, 4)] for x, y in path[:-1]])
 
 
 def preset(name: str, **changes) -> Layout:
@@ -251,10 +298,10 @@ def tin_piece(layout: Layout, i: int, piece: dict) -> dict:
     cy += layout.slots[i].image_dy
     pc = copy.deepcopy(piece)
     w, h = float(pc["w"]), float(pc["h"])
-    zero = "tin 1's centre" if layout.zero == "slot1" else "the layout centre"
+    zero = f"{layout.noun.lower()} 1's centre" if layout.zero == "slot1" else "the layout centre"
     pc.update(origin="spot", spot=(w / 2 - cx, h / 2 - cy),
               jig_source_corner=list(planner.piece_rect(piece)[:2]),
-              name=f"Tin {i + 1} of '{layout.name}' (job zero = {zero})")
+              name=f"{layout.noun} {i + 1} of '{layout.name}' (job zero = {zero})")
     return pc
 
 

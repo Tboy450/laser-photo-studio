@@ -29,6 +29,8 @@ PHASE_TEXT = dict(starting="Starting", connecting="Connecting", running="Engravi
 CHECK_LABELS = {
     "art_circle": "Artwork circle",
     "tin_circle": "Tin circle",
+    "card_outline": "Card outline",
+    "card_dots": "Card dots",
     "image": "Image perimeter",
     "travel": "Total travel perimeter",
     "travel_lit": "Total travel perimeter",
@@ -40,12 +42,14 @@ CHECK_LABELS = {
 CHECK_HELP = {
     "art_circle": "1% beam. One circle at the artwork's size and placed centre. Approach and return are beam off.",
     "tin_circle": "1% beam. One circle at the saved tin's outside diameter and tin centre. Approach and return are beam off.",
+    "card_dots": "1% beam, standing still. Blinks at four spots inside the card. Every move is beam off.",
+    "card_outline": "1% beam. One lap around the card's edge at its saved size, tilt and print position. Approach and return are beam off.",
     "travel": "Laser off. Frames the full travel envelope, including run-ups. It can cross no-burn zones.",
     "travel_lit": "1% beam around the full travel envelope, including run-ups. This is the travel rectangle, "
                   "not the image or round lid outline; it can extend past the piece and cross no-burn zones. "
                   "Approach and return to job zero are laser off.",
-    "image": "One lap around the image for alignment. Approach and return are beam off. The 1% guide can cross blank areas.",
-    "sticker": "1% beam along the outside of what burns in the displayed passes. The laser is off between shapes.",
+    "image": "1% beam around the tight bounding rectangle of the powered artwork. Four straight edges, one closed lap. Approach and return are beam off.",
+    "sticker": "1% beam following the printed artwork contour. Separate marks may share an enclosing outline. Approach and return are beam off.",
     "stock": "Laser off. Follows the outside edge of the piece entered in Size & placement.",
     "burn": "2% beam on the planned marking strokes, beam off for travel. Use a test piece if the surface may mark. "
             "This can take as long as the job.",
@@ -201,7 +205,7 @@ class LaserMixin:
         br = ttk.Frame(p)
         br.pack(fill="x", pady=(8, 0))
         self.check_buttons = {}
-        for i, (mode, label) in enumerate(CHECK_LABELS.items()):
+        for i, (mode, label) in enumerate((m, t) for m, t in CHECK_LABELS.items() if not m.startswith("card_")):  # card jig only
             suffix = {"travel": " (off)", "stock": " (off)", "burn": " (2%)", "dry": " (off)"}.get(mode, " (1%)")
             b = ttk.Button(br, text=label + suffix, command=lambda mode=mode: self.run_perimeter(mode))
             b.grid(row=i // 2, column=i % 2, sticky="ew", padx=(0, 5), pady=(0, 4))
@@ -232,7 +236,7 @@ class LaserMixin:
         ttk.Label(self.ready_box, text="Ready to start?", style="H2.TLabel").grid(row=0, column=0, columnspan=2,
                                                                                   sticky="w")
         self.ready_rows = []
-        for i in range(6):
+        for i in range(5):
             mark = ttk.Label(self.ready_box, font=("Segoe UI", 10, "bold"), width=2)
             mark.grid(row=i + 1, column=0, sticky="nw")
             lab = wrap_label(self.ready_box, "")
@@ -805,6 +809,8 @@ class LaserMixin:
                 self.perim_lbl.configure(text=f"{CHECK_LABELS[mode]} finished. Head is back at job zero."
                                               + ("" if valid else " Placement changed. Check it again."))
                 self.preview.refresh()
+            elif name == "camera":
+                self.perim_running = False
             elif name == "unlock":
                 self.origin_set = False
                 self.observed_dot = None
@@ -819,6 +825,8 @@ class LaserMixin:
                 self.active_check = None
                 self.perim_lbl.configure(text=f"Check stopped. {msg}")
                 self.preview.refresh()
+            elif name == "camera":             # its own tab says why
+                self.perim_running = False
             else:
                 if name in ("follow", "dot_follow"):
                     self.origin_set = False
@@ -830,7 +838,7 @@ class LaserMixin:
             if self.active_check is None or self.worker is not None and self.worker.cancel.is_set():
                 return
             mode, _ = self.active_check
-            action = {"tracing": f"{i:,}/{n:,} moves sent", "returning": "returning to job zero",
+            action = {"tracing": f"{i:,}/{n:,} moves sent", "returning": "returning to job zero", "dots": f"dot {i} of {n}",
                       "done": "back at job zero"}.get(what, "checking")
             self.perim_lbl.configure(text=f"{CHECK_LABELS[mode]} • {action}")
             return
@@ -1037,7 +1045,7 @@ class LaserMixin:
 
     def check_key(self, mode=None):
         key = self.gen, self.origin_count, id(self.gfile) if self.gfile else None
-        if mode in ("image", "art_circle") and (self.image_border.get().strip() or self._pair):
+        if mode == "art_circle" and (self.image_border.get().strip() or self._pair):
             return (*key, self.image_border.get().strip(), self._pair[1] if self._pair else None)
         passes = self.check_passes() if mode == "sticker" else None
         return (*key, passes) if passes else key
@@ -1052,11 +1060,6 @@ class LaserMixin:
         job, st = self.job, self.last_status
         empty = bool(self.report and self.report.get("locations") == 0)
         checked = bool(job is not None and self.report and self.report["ok"] and self.compiled_gen == self.gen and not empty)
-        key = self.check_key()
-        perim = (not self.layout_pending and self.origin_set and
-                 (self.completed_checks.get("image") == self.check_key("image") or
-                  self.completed_checks.get("art_circle") == self.check_key("art_circle") or
-                  any(self.completed_checks.get(mode) == key for mode in ("sticker", "burn", "dry"))))
         at_start = bool(self.connected and self.origin_set and not self.status_stale() and st and st.state == "Idle" and st.wpos
                         and math.hypot(st.wpos[0], st.wpos[1]) <= 0.05)
         return [
@@ -1068,7 +1071,6 @@ class LaserMixin:
             (self.connected, "Connected to the laser", "press Connect at the top of this step."),
             (self.connected and self.origin_set, "Job zero aligned",
              f"put the head over the {self.origin_words()} and press 'Set job zero here'."),
-            (perim, "Placement checked", "run Image perimeter for one lap around the image."),
             (at_start, "Head at job zero, machine idle", "press 'Move head to job zero'."),
         ]
 
@@ -1106,7 +1108,7 @@ class LaserMixin:
         fill, outline = gcodeinfo.describe_fill(info)
         self.gfile_lbl.configure(text=f"{info['name']}: burns X {b[0]:.2f}..{b[2]:.2f}, Y {b[1]:.2f}..{b[3]:.2f} mm, "
                                       f"max power S{info['max_s']:g}.{warn}\n{fill}\n"
-                                      + ("Image perimeter is available from the powered moves." if info.get("alignment_paths")
+                                      + ("Image perimeter is available from the powered moves." if info.get("linear_xy") and info.get("burn_bbox")
                                          else "No closed image perimeter could be verified.")
                                       + (" Individual sticker outlines are available." if info.get("trace_paths") else "")
                                       + f" Lower-left: X {frame[0]:.3f}, Y {frame[1]:.3f} from start 0,0.",
@@ -1138,24 +1140,25 @@ class LaserMixin:
         if self._loading:
             return
         self.saved.pop(self.gen, None)
-        self.completed_checks.pop("image", None)
+        self.completed_checks.pop("art_circle", None)
         self.show_edge_feedback()
-        if self.check_mode == "image":
-            self.perim_lbl.configure(text=self.image_guide()[1])
+        if self.check_mode == "art_circle":
+            self.perim_lbl.configure(text=self.artwork_circle_guide()[1])
             self.preview.redraw()
         self.refresh_ready()
 
-    def edge_feedback(self):
+    def edge_feedback(self, mode=None):
         if not self.verified_layout():
             if (not self.gfile and not self.layout_pending and self.job and self.compiled_gen == self.gen
                     and self.job.clipped_cells and not self.job.burn_cells):
                 return (f"All {self.job.clipped_cells:,} artwork cells fall outside the usable edge or in a "
                         "no-burn zone. Check size and placement."), True
             return ("Checking artwork edges…" if self.layout_pending else ""), False
-        key = (id(self.job), self.gen, self.image_border.get().strip(), id(self._pair))
+        mode = mode or ("art_circle" if self.job.piece.get("shape") == "circle" else "image")
+        key = (id(self.job), self.gen, mode, self.image_border.get().strip(), id(self._pair))
         if key != self._edge_feedback_key:
-            paths, guide = self.image_guide()
-            detail, warning = outlines.image_edge_feedback(self.job, paths, circle_guide=guide.startswith("One circle,"))
+            paths, guide = self.artwork_circle_guide() if mode == "art_circle" else self.image_guide()
+            detail, warning = outlines.image_edge_feedback(self.job, paths, circle_guide=mode == "art_circle")
             self._edge_feedback = (" ".join(filter(None, (guide, detail))), warning or not paths)
             self._edge_feedback_key = key
         return self._edge_feedback
@@ -1165,25 +1168,51 @@ class LaserMixin:
         self.edge_lbl.configure(text=text, foreground=COLORS["warn"] if warning else COLORS["ink"])
 
     def image_guide(self):
+        """Tight axis-aligned rectangle of the checked powered artwork."""
         if self.gfile:
-            paths = self.gfile.get("alignment_paths") if self.gfile.get("linear_xy") else None
-            return (paths, "One alignment lap around the file's printed artwork.") if paths else (
-                [], "No closed artwork perimeter could be verified from this file.")
+            if not self.gfile.get("linear_xy"):
+                return [], "No closed artwork perimeter could be verified from this file."
+            contours = self.gfile.get("alignment_paths") or []
+            points = [point for path in contours for point in path]
+            bounds = (min(x for x, y in points), min(y for x, y in points),
+                      max(x for x, y in points), max(y for x, y in points)) if points else self.gfile.get("burn_bbox")
+        elif self.verified_layout():
+            bounds = self.job.burn_bbox()
+        else:
+            return [], "Wait for Step 4 to verify the image."
+        if not bounds or bounds[0] >= bounds[2] or bounds[1] >= bounds[3]:
+            return [], "No closed powered-artwork rectangle could be verified."
+        x0, y0, x1, y1 = bounds
+        return [outlines.box_path(bounds)], (
+            f"Artwork rectangle, {x1-x0:.2f} x {y1-y0:.2f} mm. "
+            f"X {x0:.3f} to {x1:.3f}, Y {y0:.3f} to {y1:.3f} mm.")
+
+    def artwork_circle_guide(self):
         if not self.verified_layout():
             return [], "Wait for Step 4 to verify the image."
-        if self.job.piece.get("shape") == "circle":
-            partner = self._pair[2] if self._pair else None
-            if partner and picture_jobs.registration_conflicts(self.job, partner):
-                return [], "The paired layouts differ. Match them in Check before using the shared circle."
-            return outlines.circular_image_guide(self.job, self.image_border.get(), partner)
-        return outlines.printed_image_guide(self.job)
+        partner = self._pair[2] if self._pair else None
+        if partner and picture_jobs.registration_conflicts(self.job, partner):
+            return [], "The paired layouts differ. Match them in Check before using the shared circle."
+        return outlines.jig_artwork_circle(self.job, self.image_border.get(), partner)
+
+    def card_dot_points(self):
+        ref = (self.source_provenance or {}).get('jig_reference') or {}
+        if not ref or not self.verified_layout():
+            return []
+        from .jig_project import Project
+        layout = Project.read(ref['file']).layout
+        return layout.card_dots(ref['pocket']) if layout.card else []
 
     def check_paths(self, mode):
-        if mode in ('art_circle', 'tin_circle'):
+        if mode == 'card_dots':
+            return [outlines.box_path((x - 1, y - 1, x + 1, y + 1)) for x, y in self.card_dot_points()]
+        if mode in ('art_circle', 'tin_circle', 'card_outline'):
             if not self.verified_layout():
                 return []
+            if mode == 'card_outline':
+                return [planner.outline_path(self.job.piece, self.job.geom.piece_rect[:2])] if self.job.piece.get('outline') else []
             if mode == 'art_circle':
-                return outlines.jig_artwork_circle(self.job, self.image_border.get(), self._pair[2] if self._pair else None)[0]
+                return self.artwork_circle_guide()[0]
             ref = (self.source_provenance or {}).get('jig_reference') or {}
             if not ref:
                 return []
@@ -1197,10 +1226,10 @@ class LaserMixin:
             return self.image_guide()[0]
         if mode == "sticker":
             if self.gfile:
-                return self.gfile.get("trace_paths") or []
+                return self.gfile.get("alignment_paths") or self.gfile.get("trace_paths") or []
             if self.layout_pending or self.layout_error or not self.job:
                 return []
-            return self.job.trace_paths(self.check_passes())
+            return outlines.printed_image_guide(self.job, pass_keys=self.check_passes())[0]
         if mode in ("travel", "travel_lit"):
             if self.gfile:
                 bounds = self.gfile.get("travel_bbox")
@@ -1260,45 +1289,40 @@ class LaserMixin:
             window.refresh(f"Pocket {index + 1} artwork offset saved. Trace its perimeter again.")
         return True
 
-    def run_perimeter(self, mode, parent=None, require_circle=False):
+    def run_perimeter(self, mode, parent=None):
         if self.layout_pending and not self.gfile:
             self.say("The picture is updating. Choose a check after the preview refreshes.")
             return
         if self.perim_running or jobs.active_runner():
             return
         paths = self.check_paths(mode)
-        if require_circle and mode == "image":
-            paths, guide = self.image_guide()
-            if not paths or not guide.startswith("One circle,"):
-                messagebox.showinfo("Circle unavailable",
-                    guide + "\n\nSet the circle border in Edit pocket, or use Frame artwork for the outline.",
-                    parent=parent or self.root)
-                return
         replay = mode in ("burn", "dry") and self.verified_layout() and bool(self.report["travel"])
         if not paths and not replay:
             self.check_mode = None
             self.preview.refresh()
             self.perim_lbl.configure(text=self.image_guide()[1] if mode == "image" else
+                                     self.artwork_circle_guide()[1] if mode == "art_circle" else
                                      f"{CHECK_LABELS[mode]} unavailable. Open the source picture and let Step 4 check it.")
             return
         self.check_mode = mode
         help_text = CHECK_HELP[mode]
-        if mode == "image":
-            help_text = self.edge_feedback()[0] + " " + help_text
+        if mode in ("image", "art_circle"):
+            guide = self.image_guide()[1] if mode == "image" else self.artwork_circle_guide()[1]
+            help_text = (self.edge_feedback(mode)[0] if not self.gfile else guide) + " " + help_text
         if mode == "sticker" and self.check_passes():
             help_text += " This traces only the selected passes."
         self.perim_lbl.configure(text=help_text)
         self.preview.redraw()
         if not self.need_connection():
             return
-        if mode in ("image", "sticker", "art_circle", "tin_circle") and not self.gfile and not self.verified_layout():
+        if mode in ("image", "sticker", "art_circle", "tin_circle", "card_outline", "card_dots") and not self.gfile and not self.verified_layout():
             self.say("Wait for Step 4 to verify the current picture before running Image Trace.", "warn")
             return
         if not self.origin_set or self.status_stale() or not self.last_status or self.last_status.state != "Idle":
             self.say("Set job zero and wait for an idle controller before running the check.", "warn")
             return
         ref = (self.source_provenance or {}).get("jig_reference")
-        if mode == "image" and ref:
+        if mode in ("image", "art_circle") and ref:
             from .jig_project import command_digest
             if command_digest(self.job) != ref["commands"] and not self._apply_jig_artwork_shift(ref):
                 return
@@ -1326,11 +1350,16 @@ class LaserMixin:
             count = 1 + sum(sum(1 for c in p.commands if c.startswith("G1 ")) for p in self.job.passes) if replay else 0
             self.active_check = (mode, key)
             self.perim_running = True
-            worker.submit("perimeter", machine.trace_outline, paths, feed, cancel=worker.cancel,
-                          shutdown=worker.quit, progress=worker.trace_progress,
-                          status=lambda st: self.events.put(("status", st)),
-                          illuminate=mode in ("travel_lit", "image", "sticker", "art_circle", "tin_circle"), moves=moves, move_count=count,
-                          live_trace=mode == "burn")
+            if mode == "card_dots":
+                worker.submit("perimeter", machine.dot_points, self.card_dot_points(), feed, cancel=worker.cancel,
+                              shutdown=worker.quit, progress=worker.trace_progress,
+                              status=lambda st: self.events.put(("status", st)))
+            else:
+                worker.submit("perimeter", machine.trace_outline, paths, feed, cancel=worker.cancel,
+                              shutdown=worker.quit, progress=worker.trace_progress,
+                              status=lambda st: self.events.put(("status", st)),
+                              illuminate=mode in ("travel_lit", "image", "sticker", "art_circle", "tin_circle", "card_outline"), moves=moves, move_count=count,
+                              live_trace=mode == "burn")
         except Exception as exc:
             self.perim_running = False
             self.active_check = None
@@ -1374,9 +1403,6 @@ class LaserMixin:
             if messagebox.askyesno("Head not at the start point", "The job starts from the start point (X0 Y0). Move the head "
                                                              "there now with the laser off?"):
                 self.go_origin()
-            return
-        if not items[4][0] and not messagebox.askyesno(
-                "Placement check", "This job zero and picture have no completed placement check.\n\nStart anyway?"):
             return
         job, m = self.job, self.job.material
         summary = (f"{job.name}\nMaterial: {m.name}\n{len(job.passes)} pass(es): "
@@ -1610,7 +1636,11 @@ class LaserMixin:
                                     "Close the open recovery review before selecting another run.", parent=self.root)
             self._recovery_dialog.lift()
             return
-        self._recovery_dialog = RecoveryDialog(self, folder, state)
+        jig = getattr(self, "_jig_window", None)
+        if jig is not None and jig.winfo_exists() and jig.resume_tab.holds(folder):
+            self._recovery_dialog = jig.resume_tab.show(folder, state)
+        else:
+            self._recovery_dialog = RecoveryDialog(self, folder, state)
 
     def open_job_folder(self):
         folder = self.active_folder or self.saved.get(self.gen)

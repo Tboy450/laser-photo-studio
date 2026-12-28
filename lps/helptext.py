@@ -115,9 +115,10 @@ Tick 'Move / resize no-burn zones on the preview'. Drag inside a window to move 
 # Choose the check that answers your question
 - Total travel perimeter (off): check head clearance around the full travel rectangle, including laser-off run-ups. It can cross a no-burn zone with the beam off.
 - Total travel perimeter (1%): lights the same travel rectangle with the positioning beam. The approach and return are beam off.
-- Image perimeter (1%): one lap to align the image. Auto follows the outer printed shape. Separate swatches share one enclosing lap. On round stock a detected outer ring can guide both registered layers. For a padded pair, enter the same blank border per side in both windows (a 51 mm image with a 1 mm border gives a 49 mm circle). For a circle, the diameter and center appear before motion. On an opaque dithered image, separate dots can give one enclosing outline across empty gaps. This setting only changes the alignment guide.
-- Check and Laser show how far the outermost mark is inside or outside the guide, plus any artwork clipped by the stock or no-burn zones. Moving the guide changes alignment feedback only. The closest distance is measured to the programmed stroke, before accounting for the physical laser spot.
-- Sticker outline (1%): follow the outside of the powered artwork shown in the selected passes. Closed holes are skipped and the beam is off between separate exterior shapes.
+- Image perimeter (1%): one closed rectangle around the actual powered artwork's left, right, top and bottom extents. The rectangle ignores unprinted padding; it may cross blank space.
+- Artwork circle (1%): a circular alignment guide based on the artwork, including a detected outer ring where present. On round stock, the optional border per side sets its diameter. The separate Tin circle follows the saved jig lid.
+- Check and Laser report the guide dimensions, the blank space around the marks and any clipping by the stock or no-burn zones. Moving a guide does not change the engraving.
+- Sticker outline (1%): follow the printed artwork contour, including a shared enclosing outline for separate marks. Select a pass to check that pass alone.
 - Stock perimeter (off): follow the outside edge of the piece entered in Size & placement.
 - Full burn trace (2%): replay the checked picture job with 2% on the planned marking strokes and the beam off during travel. This may take as long as the engraving.
 - Dry run (off): replay the same path with the beam off throughout.
@@ -127,7 +128,7 @@ Each button shows its path before the confirmation. Stop check lets queued moves
 The dot is the real engraving laser at very low power, so still wear laser glasses.
 
 # Curved or small pieces
-Use Image perimeter to line up the picture, Sticker outline to check individual shapes, and Full burn trace to inspect the programmed strokes. No-burn zones remove marks from the job.
+Use Image perimeter for a rectangular alignment check, Artwork circle for round alignment, Sticker outline for the artwork contour, and Full burn trace to inspect the programmed strokes. No-burn zones remove marks from the job.
 For toy cars use 'Toy car (Hot Wheels)...' in step 3. It has typical 1:64 body types and your measured Mustang; measure your car, and it turns the windows into no-burn zones and puts the start point on the windshield's front edge (or the middle of the roof, or the nose).
 
 [image:assets/samples/hw-setup.jpg]"""
@@ -259,7 +260,7 @@ a measured size; picking a template replaces the size and rebuilds the job. The 
 which of these applies right now.
 
 # Centring a tin in a jig
-1. In Flush tin jig, select Tin 1. Open Setup → Laser and zero, centre the head, and set shared zero once.
+1. In Flush tin jig, select Tin 1. Open Jig settings → Laser and zero, centre the head, and set shared zero once.
 2. Select another tin by clicking its design. Move print aligns that tin's checked print and circle to the physical
    tin. It translates the printable face and no-burn areas with the print, without cropping or changing its dots.
    The nominal pocket reference, other tins and shared zero stay fixed. Jog laser head moves the machine;
@@ -273,13 +274,27 @@ which of these applies right now.
    Next tin selects another unfinished tin; it does not move or start anything.
 
 Save jig retains every tin position, print offset, size, orientation and source assignment. It does not
-set or reset the controller's shared zero. Setup → Layers retains Run selected tin only for an individual test.
+set or reset the controller's shared zero. Jig settings → Layers retains Run selected tin only for an individual test.
 
 Choose logo uses the shared Samples & Jobs library and Logos folder. It replaces artwork while retaining the selected
 tin's recipe and placement. Image width includes padding and resizes proportionally; the round stock stays round.
-Setup contains saved jig layouts, source layers and the batch run list. Individual tins keep their own recorded
+Jig settings contains saved jig layouts, source layers and the batch run list. Individual tins keep their own recorded
 runs. Switching tins does not redefine zero. After a restart or lost position, verify the physical reference again.
-The perimeter cannot see the tin or detect that it moved on the bed."""
+The perimeter cannot see the tin or detect that it moved on the bed.
+
+# Camera check (GoPro)
+The jig window's Camera check tab films the 1% outline of every tin or card and shows how far each print is from the
+real edge. It is separate from the other checks and does not replace or change them.
+1. Open the GoPro receiver on this PC and start the live view. Maximize it; it can sit behind Studio. If it is minimized, this tab brings it back up.
+   Every piece must be in view, with steady light.
+2. Set the shared zero, then Run camera check. Tins get one 1% lap each. Cards first get a blinking dot at four spots.
+3. Look at the pictures. Green is the edge the camera found. Orange means the edge was not clear: judge it by eye.
+4. Use ticked moves shifts only the ticked prints, and turns a card's artwork to match its card. Put them back undoes it.
+5. Run the check again until every piece says Lined up, usually two or three times. Then print.
+For cards one run does both: the still dots first, then the moving line round each edge. The dots measure; the line backs
+them up. If either one is off, that card is flagged and not ticked for you.
+It reads to about half a millimetre side to side and about a millimetre front to back. The film is
+deleted after measuring, unless it couldn't be read; the pictures stay in Camera checks beside your Studio jobs."""
 
 
 MACHINE_CHANGE = """# When the laser hardware changes

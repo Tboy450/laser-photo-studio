@@ -103,14 +103,14 @@ def enclosing_loop(paths):
     return [loop + loop[:1]] if len(loop) >= 3 else []
 
 
-def printed_image_guide(job, partner=None):
+def printed_image_guide(job, partner=None, pass_keys=None):
     """Cache the alignment lap on this verified plan, independently of the sticker paths."""
     g = job.geom
     partner_key = partner.outline_key() if partner is not None else None
-    key = ("alignment", partner_key)
+    key = ("alignment", partner_key, pass_keys)
     if key in job._outlines:
         return job._outlines[key]
-    paths = job.trace_paths()
+    paths = job.trace_paths(pass_keys)
     if partner is not None:
         marks = np.zeros((g.rows, g.cols), dtype=bool)
         for layer in (job, partner):
@@ -122,7 +122,7 @@ def printed_image_guide(job, partner=None):
     # Retain its curved transparent edge inside the enclosing lap. Use the cutout
     # only if it still yields one exterior containing every actual powered cell.
     support = job.art_alpha
-    if partner is None and len(paths) > 1 and support is not None and not support.all():
+    if partner is None and pass_keys is None and len(paths) > 1 and support is not None and not support.all():
         mask = np.logical_or.reduce([p.cells > 0 for p in job.passes])
         polygon = Image.new("1", (g.cols, g.rows))
         pixels = [((x-g.x0)/g.x_pitch-.5, (g.yt-y)/g.y_pitch-.5) for x,y in loop[0]]
