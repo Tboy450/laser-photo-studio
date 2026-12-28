@@ -210,15 +210,57 @@ class JigBatchTests(unittest.TestCase):
         state=jobs.read_json(folder/'state.json')
         self.assertEqual(state['completed'],[])
         self.assertEqual(state['pass_index'],0)
-        self.assertIn('cannot safely resume', jig_batch.resume_problem(state))
-        jobs.write_json(folder/'run.json', dict(state['resume'], continuation=True, demo=False))
-        reopened = self.controller()
-        self.assertEqual(Runner(folder,wire=FakeWire(reopened),settle=0).run(), 'fault')
-        self.assertEqual(reopened.received, [])
         fourth=self.project.check(3)[0][0].geom
         self.assertFalse([b for b in c.burns if fourth.x0 <= b[0] <= fourth.x1 and fourth.y0 <= b[1] <= fourth.yt])
         with self.assertRaisesRegex(ValueError,'Resume'):
             jig_batch.prepare(self.batch)
+
+    def test_usb_dropout_resumes_only_at_the_exact_stop_and_original_zero(self):
+        for lines in (200, 333, 1001):
+            with self.subTest(lines=lines):
+                self.batch = RunList.create(self.file)
+                folder = self.prepare()
+                c = self.controller(speedup=80)
+                self.assertEqual(Runner(folder, wire=FakeWire(c, fail_after_lines=lines), settle=0).run(), 'dropout')
+                state = jobs.read_json(folder/'state.json')
+                c.speedup = 8000
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    c.feed_bytes(b'')
+                    if c.cur is None and not c.planner:
+                        break
+                    time.sleep(.02)
+                c.take_output()
+                spec = dict(state['resume'], completed=[], continuation=True, pause_between=False,
+                            park=[0., 0.], demo=False)
+                spec.pop('kept_position', None)
+                jobs.write_json(folder/'run.json', spec)
+                burns = len(c.burns)
+
+                def refused():
+                    self.assertEqual(Runner(folder, wire=FakeWire(c), settle=0).run(), 'fault')
+                    self.assertEqual(len(c.burns), burns)
+                    self.assertEqual(jobs.read_json(folder/'state.json'), state)
+                c.phys[0] -= 4.626; c.wco[0] -= 4.626      # same reading, shifted zero (Dec 7)
+                refused()
+                c.phys[0] += 4.626; c.wco[0] += 4.626
+                c.phys[0] += .05                          # head not at the stop point
+                refused()
+                c.phys[0] -= .05
+                self.assertEqual(Runner(folder, wire=FakeWire(c), settle=0).run(), 'complete')
+                self.assert_coverage(c)                   # every cell burned once: no gap, no repeat
+
+    def test_usb_dropout_with_a_controller_restart_is_refused(self):
+        folder = self.prepare()
+        c = self.controller(speedup=80)
+        self.assertEqual(Runner(folder, wire=FakeWire(c, fail_after_lines=333), settle=0).run(), 'dropout')
+        state = jobs.read_json(folder/'state.json')
+        c.reboot(); c.take_output()
+        burns = len(c.burns)
+        jobs.write_json(folder/'run.json', dict(state['resume'], continuation=True, completed=[], demo=False,
+                                              pause_between=False, park=[0., 0.]))
+        self.assertEqual(Runner(folder, wire=FakeWire(c), settle=0).run(), 'fault')
+        self.assertEqual(len(c.burns), burns)
 
     def test_actual_board_button_uses_one_review_and_two_real_circles_for_both_logos(self):
         root=tk.Tk()

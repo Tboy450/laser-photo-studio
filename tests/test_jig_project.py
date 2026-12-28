@@ -300,10 +300,10 @@ class JigProjectTests(unittest.TestCase):
                 jig.select(3)
                 wait_preview()
                 self.assertEqual(sum(jig.canvas.type(i) == 'image' for i in jig.canvas.find_all()), 4)
-                self.assertFalse(jig.setup_window.winfo_viewable())
+                self.assertFalse(jig.setup_page.winfo_viewable())
                 def board_buttons(widget):
                     for child in widget.winfo_children():
-                        if isinstance(child, tk.Toplevel):
+                        if isinstance(child, tk.Toplevel) or child is jig.setup_page:
                             continue
                         if isinstance(child, ttk.Button):
                             yield child

@@ -656,6 +656,10 @@ class PreviewPanel(ttk.Frame):
             items.append(("line", COLORS["art"], "artwork circle · placed print size and centre · 1%"))
         elif app.check_mode == "tin_circle":
             items.append(("line", COLORS["art"], "tin circle · saved outside diameter and tin centre · 1%"))
+        elif app.check_mode == "card_outline":
+            items.append(("line", COLORS["art"], "card outline · saved size, tilt and print position · 1%"))
+        elif app.check_mode == "card_dots":
+            items.append(("line", COLORS["art"], "card dots · four spots inside the card · 1%, standing still"))
         elif app.check_mode == "sticker":
             items.append(("line", COLORS["art"], "outside of the powered artwork"))
         elif app.check_mode == "stock":

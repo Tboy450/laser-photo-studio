@@ -504,6 +504,52 @@ def perimeter_check(g: Grbl, points, pulses: int = 3, feed: int = 1500, cancel: 
             progress(len(points), len(points), "origin", "done")
 
 
+def dot_points(g: Grbl, points, feed: int = 1500, pulses: int = 3, cancel=None, progress=None, status=None, shutdown=None):
+    """Card dots: move with the laser off, stop, blink the 1% dot at each point, then return to job zero."""
+    cancel = cancel or threading.Event()
+    if not 0 < feed <= 6000:
+        raise ControllerError("Check speed must be between 1 and 6000 mm/min.")
+    require_idle_off(g.query_status())
+    problems = check_settings(g.settings())
+    if problems:
+        raise ControllerError("; ".join(problems))
+    md = g.modal()
+    motion = "G1" if modal_has(md, "G1") else "G0"
+    m = re.search(r" F(\d+(?:\.\d+)?)", md)
+    old_feed = m[1] if m else "1000"
+    completed = False
+    g.command("G21 G90 G94 G54 M5 S0")
+    try:
+        for i, (x, y) in enumerate(points, 1):
+            if cancel.is_set():
+                break
+            if g.reset_seen:
+                raise ControllerError("Controller restarted during the check; position must be re-established.")
+            move_off(g, x, y, feed, cancel=cancel, status=status)
+            if progress:
+                progress(i, len(points), f"dot {i}", "dots")
+            for _ in range(pulses):
+                if cancel.is_set():
+                    break
+                pointer_pulse(g)
+                time.sleep(.15)
+        completed = not cancel.is_set()
+    finally:
+        g.command("M5 S0")
+        g.wait_idle(status=status)
+        if (completed or cancel.is_set()) and not g.reset_seen and not (shutdown and shutdown.is_set()):
+            if progress:
+                progress(len(points), len(points), "origin", "returning")
+            st = move_off(g, 0, 0, feed, status=status)
+            if not st.wpos or math.hypot(*st.wpos[:2]) > 0.05:
+                raise ControllerError("Return to job zero could not be confirmed.")
+        require_off(g, 0)
+        g.command(f"{motion} F{old_feed} M5 S0")
+    if not completed or (shutdown and shutdown.is_set()):
+        raise ControllerError("Check cancelled. Run it again to complete it.")
+    return g.query_status()
+
+
 def trace_outline(g: Grbl, paths, feed: int = 1500, cancel=None, progress=None, status=None, illuminate=True,
                   moves=None, move_count=0, shutdown=None, live_trace=False):
     """Trace boundaries or replay a checked job at zero power or fixed 2% on its marks."""
@@ -551,6 +597,8 @@ def trace_outline(g: Grbl, paths, feed: int = 1500, cancel=None, progress=None, 
                     if progress:
                         progress(step, total, 'burn trace' if live_trace else 'dry run', 'tracing')
                     last_progress = now
+            # The controller still holds queued moves. Follow the head until it stops; M5 is not answered before that.
+            g.wait_idle(status=status)
         for n,path in enumerate(paths,1):
             if cancel.is_set(): break
             if g.reset_seen:
@@ -575,6 +623,7 @@ def trace_outline(g: Grbl, paths, feed: int = 1500, cancel=None, progress=None, 
                     if status: status(st)
                     if progress: progress(step,total,f'shape {n}', 'tracing')
                     last_progress=now
+            g.wait_idle(status=status)  # queued moves finish first; M5 is not answered before that
             g.command('M5 S0')
             g.wait_idle(status=status)
         if cancel.is_set():

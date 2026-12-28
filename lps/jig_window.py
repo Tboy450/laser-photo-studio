@@ -12,8 +12,11 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from . import jig_project, jobs, outlines, simulate, tinjig
+from .camera_tab import CameraTab
 from .jig_runlist import RunList
 from .dialogs import FormDialog, StartDialog
+from .resume_tab import ResumeTab
+from .ui_common import paint
 
 
 class JigWindow(tk.Toplevel):
@@ -21,7 +24,8 @@ class JigWindow(tk.Toplevel):
         super().__init__(app.root)
         self.app = app
         self.title("Flush tin jig · Laser Photo Studio")
-        self.geometry("880x650")
+        self.geometry("880x690")
+        paint(self, background="bg")
         self.project = jig_project.Project(tinjig.flush_layout())
         self.index = 0
         self.file = None
@@ -41,14 +45,24 @@ class JigWindow(tk.Toplevel):
                                          "Use Flush spacing to enter another diameter.")
         self.pocket_label = tk.StringVar()
         self.map_mode = tk.StringVar(value="Image circle")
-        ttk.Label(self, text="Align each tin → check its circles → Run jig prints the whole layout as one raster.  Setup → centre Tin 1 once.",
-                  wraplength=820).pack(fill='x', padx=8, pady=5)
-        self.setup_window = tk.Toplevel(self)
-        self.setup_window.title('Tin jig setup')
-        self.setup_window.withdraw()
-        self.setup_window.protocol('WM_DELETE_WINDOW', self.setup_window.withdraw)
-        setup_tabs = ttk.Notebook(self.setup_window)
-        setup_tabs.pack(fill='both', expand=True, padx=8, pady=8)
+        self._words, self._noun = [], None
+        # The run's progress, its Stop buttons and the message line stay in view under every tab.
+        foot = ttk.Frame(self, padding=(12, 0, 12, 4))
+        foot.pack(side='bottom', fill='x')
+        self.tabs = ttk.Notebook(self)
+        self.tabs.pack(fill='both', expand=True, padx=6, pady=(6, 2))
+        self.board, self.setup_page = ttk.Frame(self.tabs), ttk.Frame(self.tabs, padding=8)
+        self.tabs.add(self.board, text='Tin jig')
+        self.camera = CameraTab(self, self.tabs)
+        self.tabs.add(self.camera, text='Camera check')
+        self.tabs.add(self.setup_page, text='Jig settings')
+        self.resume_tab = ResumeTab(self, self.tabs)
+        self.tabs.add(self.resume_tab, text='Resume')
+        self.tabs.bind('<<NotebookTabChanged>>', self.tab_changed)
+        self.word(ttk.Label(self.board, wraplength=820), "Align each {t} → check its {c} → Run jig prints the whole layout as one raster.  Jig settings → centre {T} 1 once.").pack(fill='x', padx=8, pady=5)
+        ttk.Label(self.setup_page, textvariable=self.pocket_label, wraplength=820).pack(anchor='w')
+        setup_tabs = ttk.Notebook(self.setup_page)
+        setup_tabs.pack(fill='both', expand=True, pady=(6, 0))
         laser_setup, layout_setup, layer_setup = (ttk.Frame(setup_tabs, padding=8) for _ in range(3))
         for page, name in ((laser_setup, 'Laser and zero'), (layout_setup, 'Layout and files'), (layer_setup, 'Layers')):
             setup_tabs.add(page, text=name)
@@ -58,16 +72,15 @@ class JigWindow(tk.Toplevel):
                              ("Save as…", lambda: self.save(True)), ("Flush spacing…", self.flush_spacing),
                              ("Layout…", self.edit_layout)):
             ttk.Button(bar, text=name, command=action).pack(side="left", padx=2)
-        self.canvas = tk.Canvas(self, background="#20262b", height=210, highlightthickness=0)
+        self.canvas = tk.Canvas(self.board, background="#20262b", height=210, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=6)
         self.canvas.bind("<Configure>", lambda _: self.draw())
-        footer = ttk.Frame(self, padding=6)
+        footer = ttk.Frame(self.board, padding=6)
         footer.pack(fill="x")
         header = ttk.Frame(footer)
         header.pack(fill="x")
         ttk.Label(header, textvariable=self.pocket_label).pack(side="left")
-        ttk.Button(header, text="Setup…", command=self.toggle_details).pack(side="right")
-        ttk.Button(layout_setup, text="Edit selected tin…", command=self.edit_pocket).pack(anchor='w')
+        self.word(ttk.Button(layout_setup, command=self.edit_pocket), "Edit selected {t}…").pack(anchor='w')
         self.layers = tk.Listbox(footer, height=1, exportselection=False)
         self.layers.pack(fill="x", pady=3)
         self.layers.bind("<<ListboxSelect>>", lambda _: self.display())
@@ -80,7 +93,7 @@ class JigWindow(tk.Toplevel):
         ttk.Entry(art, textvariable=self.width, width=7).pack(side='left')
         ttk.Label(art, text='mm').pack(side='left', padx=3)
         ttk.Button(art, text='Resize', command=self.resize_artwork).pack(side='left')
-        ttk.Button(art, text='Next tin →', command=self.next_tin).pack(side='right')
+        self.word(ttk.Button(art, command=self.next_tin), 'Next {t} →').pack(side='right')
         row = ttk.Frame(layer_setup)
         row.pack(fill="x")
         for name, action in (("Add job…", self.add), ("Use current checked job", self.add_current),
@@ -103,7 +116,7 @@ class JigWindow(tk.Toplevel):
         for label, dx, dy in (("←", -1, 0), ("→", 1, 0), ("↑", 0, 1), ("↓", 0, -1)):
             ttk.Button(alignment, text=label, width=3,
                        command=lambda dx=dx, dy=dy: self.nudge_artwork(dx, dy)).pack(side="left")
-        ttk.Label(laser_setup, text='Connect in Studio, centre Tin 1, then set shared zero once.\n'
+        self.word(ttk.Label(laser_setup), 'Connect in Studio, centre {T} 1, then set shared zero once.\n'
                   'These arrows move the laser head; the main board arrows move the print.').pack(anchor='w')
         ttk.Button(laser_setup, text='Connection…', command=self.show_connection).pack(anchor='w', pady=4)
         head = ttk.Frame(laser_setup)
@@ -117,39 +130,62 @@ class JigWindow(tk.Toplevel):
             ttk.Button(head, text=label, width=3, command=lambda dx=dx, dy=dy: self.jog_head(dx, dy)).pack(side='left')
         self.dot_button = ttk.Button(laser_setup, text="Position dot (1%)", command=lambda: self.app.toggle_dot())
         self.dot_button.pack(anchor='w', pady=4)
-        ttk.Button(laser_setup, text="Set shared zero at Tin 1…", command=self.set_shared_zero).pack(anchor='w')
+        self.word(ttk.Button(laser_setup, command=self.set_shared_zero), "Set shared zero at {T} 1…").pack(anchor='w')
         ttk.Button(laser_setup, text="Go to shared zero", command=self.go_to_zero).pack(anchor='w')
-        ttk.Button(laser_setup, text="Use head as selected tin centre", command=self.capture_centre).pack(anchor='w')
+        self.word(ttk.Button(laser_setup, command=self.capture_centre), "Use head as selected {t} centre").pack(anchor='w')
         actions = ttk.Frame(footer)
         actions.pack(fill="x", pady=2)
         self.frame_kind = tk.StringVar(value='Artwork circle (1%)')
-        ttk.Combobox(actions, textvariable=self.frame_kind, state='readonly', width=15,
-                     values=('Artwork circle (1%)', 'Tin circle (1%)')).pack(side='left')
+        self.frame_picker = ttk.Combobox(actions, textvariable=self.frame_kind, state='readonly', width=15,
+                                         values=('Artwork circle (1%)', 'Tin circle (1%)'))
+        self.frame_picker.pack(side='left')
         self.frame_button = ttk.Button(actions, text="Check perimeter…", command=self.check_perimeter)
         self.frame_button.pack(side="left", padx=4)
         self.stop_frame_button = ttk.Button(actions, text="Stop check", command=lambda: self.app.stop_perimeter())
-        self.run_jig_button = ttk.Button(actions, text="Run jig — all tins…", command=self.run_jig)
+        self.run_jig_button = self.word(ttk.Button(actions, command=self.run_jig), "Run jig — all {t}s…")
         self.run_jig_button.pack(side="right")
-        ttk.Button(layer_setup, text="Run selected tin only…", command=self.run_selected).pack(anchor='w', pady=4)
-        run = ttk.Frame(footer)
+        self.word(ttk.Button(layer_setup, command=self.run_selected), "Run selected {t} only…").pack(anchor='w', pady=4)
+        run = ttk.Frame(foot)
         self.run_controls = run
         self.run_buttons = {}
         for title, command in (('Pause', 'pause'), ('Resume', 'resume'), ('Stop after row', 'stop'), ('Emergency stop', 'estop')):
             button = ttk.Button(run, text=title, command=lambda cmd=command: self.control_run(cmd))
             button.pack(side='left', padx=2)
             self.run_buttons[command] = button
-        self.run_progress = ttk.Progressbar(footer, maximum=100)
+        self.run_progress = ttk.Progressbar(foot, maximum=100)
         self.run_progress.pack(fill='x')
         self.run_text = tk.StringVar(value='No jig run in progress.')
-        ttk.Label(footer, textvariable=self.run_text, wraplength=820).pack(anchor='w')
-        ttk.Label(footer, textvariable=self.status, wraplength=720, justify="left").pack(anchor="w", pady=4)
+        ttk.Label(foot, textvariable=self.run_text, wraplength=820).pack(anchor='w')
+        ttk.Label(foot, textvariable=self.status, wraplength=720, justify="left").pack(anchor="w", pady=4)
         self.protocol("WM_DELETE_WINDOW", self.close)
         self.refresh()
         self.monitor_run()
 
-    def toggle_details(self):
-        self.setup_window.deiconify()
-        self.setup_window.lift()
+    @property
+    def t(self):
+        return self.project.layout.noun.lower()
+
+    def word(self, widget, text):
+        """Wording that follows the open jig: round tins or cards."""
+        self._words.append((widget, text))
+        return widget
+
+    def apply_words(self):
+        noun = self.project.layout.noun
+        if noun == self._noun:
+            return
+        self._noun, card = noun, noun == 'Card'
+        for widget, text in self._words:
+            widget.configure(text=text.format(T=noun, t=noun.lower(), c='outline' if card else 'circles'))
+        self.tabs.tab(self.board, text=f'{noun} jig')
+        kinds = ('Card outline (1%)', 'Artwork box (1%)', 'Card dots (1%)') if card else ('Artwork circle (1%)', 'Tin circle (1%)')
+        self.frame_picker.configure(values=kinds)
+        self.frame_kind.set(kinds[0])
+        self.map_mode.set('Card outline' if card else 'Image circle')
+
+    def tab_changed(self, _=None):
+        if self.tabs.select() == str(self.resume_tab):
+            self.resume_tab.opened()
 
     def show_connection(self):
         self.app.goto(4)
@@ -163,6 +199,10 @@ class JigWindow(tk.Toplevel):
         self.app.jog(dx * step, dy * step, move_picture=False)
 
     def check_perimeter(self):
+        if self.project.layout.card:
+            kind = self.frame_kind.get()
+            self.frame_selected('image' if kind.startswith('Artwork') else 'card_dots' if kind.startswith('Card dots') else 'card_outline')
+            return
         self.frame_selected('tin_circle' if self.frame_kind.get().startswith('Tin') else 'art_circle')
 
     def choose_logo(self):
@@ -179,15 +219,16 @@ class JigWindow(tk.Toplevel):
         except OSError as exc:
             self.status.set(f'Could not open logo folder: {exc}')
 
-    def edit_allowed(self):
-        slot = self.project.layout.slots[self.index]
+    def edit_allowed(self, index=None):
+        index = self.index if index is None else index
+        slot = self.project.layout.slots[index]
         if self.app._picture_job_in_use() or slot.done or not slot.enabled:
-            self.status.set('Choose an unfinished tin and wait for the active operation to finish.')
+            self.status.set(f'Choose an unfinished {self.t} and wait for the active operation to finish.')
             return False
         if self.batch:
             records = self.batch.records()
-            if any(self.batch.entries[i].pocket == self.index for i in records):
-                self.status.set('This tin has a recorded run. Keep its setup for recovery; use New batch for fresh tins.')
+            if any(self.batch.entries[i].pocket == index for i in records):
+                self.status.set(f'This {self.t} has a recorded run. Keep its setup for recovery; use New batch for fresh {self.t}s.')
                 return False
         return True
 
@@ -196,7 +237,7 @@ class JigWindow(tk.Toplevel):
         if not selected or not self.edit_allowed():
             return False
         if len(self.project.layers.get(self.index, [])) > 1:
-            self.status.set('This tin has registered layers. Replace the matched set using Setup → Layers.')
+            self.status.set(f'This {self.t} has registered layers. Replace the matched set using Jig settings → Layers.')
             return False
         if self.file is None:
             self.status.set('Save this jig once before choosing its logo.')
@@ -210,7 +251,7 @@ class JigWindow(tk.Toplevel):
             self.project = candidate
             self.pending_preview.pop(self.index, None)
             self.changed()
-            self.status.set('Logo changed. The print recipe, round tin and shared zero are retained. Review and frame this tin.')
+            self.status.set(f'Logo changed. The print recipe, {self.t} and shared zero are retained. Review and frame this {self.t}.')
             return True
         except Exception as exc:
             self.status.set(f'Logo was not changed. {exc}')
@@ -230,7 +271,7 @@ class JigWindow(tk.Toplevel):
             self.project = candidate
             self.pending_preview.pop(self.index, None)
             self.changed()
-            self.status.set('Image resized proportionally, including its padding. Tin and zero retained. Frame the new size.')
+            self.status.set(f'Image resized proportionally, including its padding. {self.t.capitalize()} and zero retained. Frame the new size.')
         except Exception as exc:
             self.status.set(f'Size was not changed. {exc}')
 
@@ -256,7 +297,7 @@ class JigWindow(tk.Toplevel):
                         layer = layers[row.layer]
                         entries[idx] = Entry(row.pocket, row.layer, layer.name, layer.digest)
                 if {(p, n) for p, n, _ in expected} != {(r.pocket, r.layer) for r in entries}:
-                    raise ValueError('The batch layout changed. Review its run list before starting another tin.')
+                    raise ValueError(f'The batch layout changed. Review its run list before starting another {self.t}.')
                 self.batch.entries = entries
                 jobs.write_json(self.batch.file, dict(version=1, jig=str(self.batch.jig), batch=self.batch.batch,
                                                      entries=[vars(row) for row in entries]))
@@ -270,7 +311,7 @@ class JigWindow(tk.Toplevel):
             if self._batch_states.get(i) != 'Finished':
                 self.select(i)
                 return
-        self.status.set('All tins in this batch are finished. Choose New batch for fresh tins.')
+        self.status.set(f'All {self.t}s in this batch are finished. Choose New batch for fresh {self.t}s.')
 
     def control_run(self, command):
         folder = getattr(self.app, 'active_folder', None)
@@ -319,11 +360,11 @@ class JigWindow(tk.Toplevel):
         self.dot_button.configure(text='Dot OFF' if getattr(app, 'dot_on', False) else 'Position dot (1%)')
         if mine:
             label = (state.get('pass_title', 'Whole jig') if 'entries' in self._run_ref
-                     else f"Tin {self._run_ref['pocket']+1}")
+                     else f"{self.project.layout.noun} {self._run_ref['pocket']+1}")
             self.run_text.set(f"{label} · {phase} · {state.get('progress', 0)*100:.0f}% sent. "
                               + state.get('message', ''))
         else:
-            self.run_text.set('Align and check each tin, then Run jig scans the whole layout as one raster.')
+            self.run_text.set(f'Align and check each {self.t}, then Run jig scans the whole layout as one raster.')
         self._monitor_after = self.after(500, self.monitor_run)
 
     def open_run_list(self):
@@ -339,21 +380,26 @@ class JigWindow(tk.Toplevel):
     def close(self):
         if self.may_replace():
             self.cancel_check()
+            self.camera.close()
+            self.resume_tab.drop()
             for timer in (self._preview_after, self._monitor_after):
                 if timer:
                     self.after_cancel(timer)
             self.destroy()
 
     def may_replace(self):
+        if self.camera.phase:
+            self.status.set('Wait for the camera check to finish, or stop it first.')
+            return False
         if not self.dirty:
             return True
-        answer = messagebox.askyesnocancel("Tin jig", "Save your jig changes?", parent=self)
+        answer = messagebox.askyesnocancel(f"{self.project.layout.noun} jig", "Save your jig changes?", parent=self)
         return answer is False or (answer is True and self.save())
 
     def save(self, choose=False):
         path = self.file if not choose else None
-        path = path or filedialog.asksaveasfilename(parent=self, title="Save tin jig", defaultextension=".lpsjig",
-                                                    filetypes=[("Studio tin jig", "*.lpsjig")])
+        path = path or filedialog.asksaveasfilename(parent=self, title=f"Save {self.t} jig", defaultextension=".lpsjig",
+                                                    filetypes=[("Studio jig", "*.lpsjig")])
         if not path:
             return False
         try:
@@ -362,13 +408,13 @@ class JigWindow(tk.Toplevel):
             self.status.set(str(exc))
             return False
         self.file, self.dirty = Path(path), False
-        self.title(f"Tin jig · {self.file.name}")
+        self.title(f"{self.project.layout.noun} jig · {self.file.name}")
         self.status.set(f"Saved {self.file}")
         return True
 
     def open(self, path=None):
-        path = path or filedialog.askopenfilename(parent=self, title="Open tin jig",
-                                                 filetypes=[("Studio tin jig", "*.lpsjig")])
+        path = path or filedialog.askopenfilename(parent=self, title="Open jig",
+                                                 filetypes=[("Studio jig", "*.lpsjig")])
         if not path:
             return
         try:
@@ -382,8 +428,11 @@ class JigWindow(tk.Toplevel):
             self.overview.clear()
             self.pending_preview.clear()
             self.frame_proofs.clear()
-            self.title(f"Tin jig · {self.file.name}")
-            self.refresh("Select a tin, then frame it or preview the job.")
+            self.camera.reset()
+            self.resume_tab.drop()
+            self.tabs.select(self.board)
+            self.title(f"{self.project.layout.noun} jig · {self.file.name}")
+            self.refresh(f"Select a {self.t}, then frame it or preview the job.")
 
     def new(self):
         picker = tk.Toplevel(self)
@@ -394,12 +443,15 @@ class JigWindow(tk.Toplevel):
             name = selected.get()
             picker.destroy()
             if self.may_replace():
-                diameter = self.project.layout.outside_diameter or self.project.layout.pitch_x
+                diameter = 52.3875 if self.project.layout.card else self.project.layout.outside_diameter or self.project.layout.pitch_x
                 self.project = jig_project.Project(tinjig.flush_layout(name, diameter))
                 self.batch = None
                 self.overview.clear()
                 self.pending_preview.clear()
                 self.frame_proofs.clear()
+                self.camera.reset()
+                self.resume_tab.drop()
+                self.tabs.select(self.board)
                 self.file, self.index, self.dirty = None, 0, True
                 self.title("Tin jig · New layout")
                 self.refresh(f"Flush rows. Tin outside diameter and both centre spacings are {diameter:g} mm.")
@@ -409,6 +461,9 @@ class JigWindow(tk.Toplevel):
 
     def flush_spacing(self):
         layout = self.project.layout
+        if layout.card:
+            self.status.set('Flush spacing is for round tins. Use Layout… for card spacing.')
+            return
         diameter = layout.outside_diameter or layout.pitch_x
         values = FormDialog(self, "Flush tin spacing",
             [("diameter","Tin outside diameter (mm)",diameter,"float")],
@@ -456,8 +511,12 @@ class JigWindow(tk.Toplevel):
                   ("image_dy", "Print alignment Y (mm)", slot.image_dy, "float"),
                   ("circle_border", "Circle inset per side (mm)", slot.circle_border, "str"),
                   ("angle","Picture clockwise (degrees)",90*layout.rotation(self.index),["0","90","180","270"])]
-        values = FormDialog(self,"Edit pocket",fields,
-            intro="Artwork offsets leave the lid centre fixed. A blank circle inset uses the guide saved with the job.").result
+        intro = "Artwork offsets leave the lid centre fixed. A blank circle inset uses the guide saved with the job."
+        if layout.card:
+            fields = [f for f in fields if f[0] != "circle_border"]
+            fields.append(("tilt", "Card turn, counter-clockwise (degrees)", slot.tilt, "float"))
+            intro = "The card outline follows the print alignment. Changing the card turn turns the artwork with it."
+        values = FormDialog(self,"Edit pocket",fields, intro=intro).result
         if values:
             try:
                 angle=int(values["angle"])
@@ -465,10 +524,14 @@ class JigWindow(tk.Toplevel):
                     raise ValueError("Use 0, 90, 180 or 270 degrees.")
                 if not all(math.isfinite(values[key]) for key in ("image_dx", "image_dy")):
                     raise ValueError("Enter finite artwork offsets.")
-                border = values["circle_border"].strip()
+                border = values.get("circle_border", "").strip()
                 if border and (not math.isfinite(float(border)) or float(border) < 0):
                     raise ValueError("Enter a non-negative circle inset, or leave it blank.")
+                turn = values.get("tilt", slot.tilt)
+                if not math.isfinite(turn) or abs(turn) > 15 or abs(slot.image_turn + turn - slot.tilt) > 15:
+                    raise ValueError("Enter a card turn between -15 and 15 degrees.")
                 layout.nudge([self.index],values["x"]-x,values["y"]-y)
+                slot.image_turn, slot.tilt = round(slot.image_turn + turn - slot.tilt, 3), turn
                 slot.image_dx, slot.image_dy = values["image_dx"], values["image_dy"]
                 slot.circle_border = border
                 slot.enabled = values["enabled"]
@@ -482,7 +545,7 @@ class JigWindow(tk.Toplevel):
             slot = self.project.layout.slots[self.index]
             if slot.done or not slot.enabled:
                 raise ValueError("Choose an enabled, unfinished pocket.")
-            layer = jig_project.Layer.checked(path)
+            layer = jig_project.Layer.checked(path, card=bool(self.project.layout.card))
             items = self.project.layers.setdefault(self.index, [])
             if layer in items:
                 raise ValueError("This layer is already assigned to this pocket.")
@@ -537,10 +600,10 @@ class JigWindow(tk.Toplevel):
     def capture_centre(self):
         app = self.app
         if self.index == 0 and self.project.layout.zero == "slot1":
-            self.status.set("Tin 1 is the shared reference. Use Set shared zero while the head is at its centre.")
+            self.status.set(f"{self.project.layout.noun} 1 is the shared reference. Use Set shared zero while the head is at its centre.")
             return
         if app._picture_job_in_use() or not app.can_keep_live_jig_zero(self.jig_ref()):
-            self.status.set("Verify the shared zero and wait for the head to be idle at the selected tin’s centre.")
+            self.status.set(f"Verify the shared zero and wait for the head to be idle at the selected {self.t}’s centre.")
             return
         old_x, old_y = self.project.layout.centre(self.index)
         x, y = app.last_status.wpos[:2]
@@ -555,11 +618,11 @@ class JigWindow(tk.Toplevel):
         slot.image_dx = slot.image_dy = 0.
         self.pending_preview.pop(self.index, None)
         self.changed()
-        self.status.set(f"Tin {self.index + 1} centre recorded at X {x:.2f}, Y {y:.2f} mm. Shared zero retained.")
+        self.status.set(f"{self.project.layout.noun} {self.index + 1} centre recorded at X {x:.2f}, Y {y:.2f} mm. Shared zero retained.")
 
     def set_shared_zero(self):
         if self.index != 0 and self.project.layout.zero == "slot1":
-            self.status.set("Select tin 1 to set the shared zero. Use head as tin centre for the other tins.")
+            self.status.set(f"Select {self.t} 1 to set the shared zero. Use head as {self.t} centre for the other {self.t}s.")
             return
         if self.open_selected(frame=True):
             self.app.set_origin()
@@ -589,15 +652,15 @@ class JigWindow(tk.Toplevel):
         self.changed()
         # pending_preview is display-only; it never grants a frame/run check.
 
-    def frame_selected(self, mode="image"):
+    def frame_selected(self, mode="art_circle"):
         app = self.app
-        self.map_mode.set('Tin circle' if mode == 'tin_circle' else 'Image circle' if mode in ('image', 'art_circle') else 'Burn map')
+        self.map_mode.set('Card outline' if mode == 'card_outline' else 'Card dots' if mode == 'card_dots' else 'Artwork box' if mode == 'image' else 'Tin circle' if mode == 'tin_circle' else 'Image circle' if mode == 'art_circle' else 'Burn map')
         if not app.can_keep_live_jig_zero(self.jig_ref()):
             self.status.set("Set the shared zero or recover it in Studio. Wait for the laser to become idle.")
             return
         if not self.open_selected(frame=True):
             return
-        app.run_perimeter(mode, parent=self, require_circle=(mode == "image"))
+        app.run_perimeter(mode, parent=self)
         if not app.perim_running:
             self.status.set('Frame not started. ' + self.frame_message())
             return
@@ -628,12 +691,12 @@ class JigWindow(tk.Toplevel):
             # Save As can change a filename without moving the shared datum.
             if (not app.can_keep_live_jig_zero(current) or current.get('datum') != self.jig_ref()['datum']
                     or app.connection_rebooted):
-                raise ValueError('Connect and verify the shared Tin 1 zero before starting the jig.')
+                raise ValueError(f'Connect and verify the shared {self.project.layout.noun} 1 zero before starting the jig.')
             if math.hypot(*app.last_status.wpos[:2]) > .05:
                 raise ValueError('Return to the shared zero before starting. The zero has not been changed.')
             context = (app.origin_count, id(app.worker), tuple(app.last_status.wco or ()))
             batch = self.ensure_batch()
-            self.status.set('Preparing all tins from their saved aligned commands…')
+            self.status.set(f'Preparing all {self.t}s from their saved aligned commands…')
             self.update_idletasks()
             folder = jig_batch.prepare(batch)
             doc = jobs.read_json(folder / 'job.json')
@@ -648,7 +711,7 @@ class JigWindow(tk.Toplevel):
                 raise ValueError('The connection or shared zero changed during review. Check it before starting.')
             app.launch(folder, dict(start_pass=0, start_index=0, lead=[], expected_start=[0.,0.],
                                    pause_between=False, park=[0.,0.], completed=[]), fresh_context=True)
-            self.status.set('Whole jig sent to the normal runner. Pause and Stop apply to all remaining tins.'
+            self.status.set(f'Whole jig sent to the normal runner. Pause and Stop apply to all remaining {self.t}s.'
                             if app.active_folder == folder else 'Jig did not start. Review the Studio message.')
         except Exception as exc:
             self.status.set(f'Jig not started. {exc}')
@@ -658,7 +721,7 @@ class JigWindow(tk.Toplevel):
         app = self.app
         ref = (app.source_provenance or {}).get("jig_reference") or {}
         if app._picture_job_in_use() or not selected:
-            self.status.set('Choose a tin and wait for the active operation to finish.')
+            self.status.set(f'Choose a {self.t} and wait for the active operation to finish.')
             return
         if (self.dirty or self.file is None) and not self.save():
             return
@@ -674,7 +737,7 @@ class JigWindow(tk.Toplevel):
             if not self.open_selected(frame=True):
                 return
         if not app.ready_items()[4][0]:
-            self.status.set("Frame the selected tin at its current placement before running it.")
+            self.status.set(f"Frame the selected {self.t} at its current placement before running it.")
             return
         app.start_engraving(parent=self)
 
@@ -701,14 +764,14 @@ class JigWindow(tk.Toplevel):
     def restore_frame(self, layer):
         identity = self.frame_identity()
         if identity:
-            for mode in ('image', 'sticker', 'art_circle', 'tin_circle'):
+            for mode in ('image', 'sticker', 'art_circle', 'tin_circle', 'card_outline', 'card_dots'):
                 if self.frame_proofs.get((self.index, layer, mode)) == identity:
                     self.app.completed_checks[mode] = self.app.check_key(mode)
 
     def open_selected(self, frame=False):
         selected = self.layers.curselection()
         if not selected:
-            self.status.set("Choose a tin with an assigned layer.")
+            self.status.set(f"Choose a {self.t} with an assigned layer.")
             return
         if self.app._picture_job_in_use():
             self.status.set("Finish the current Studio operation before opening another job.")
@@ -735,7 +798,7 @@ class JigWindow(tk.Toplevel):
     def select(self, i):
         selected = self.layers.curselection()
         if selected:
-            for mode in ('image', 'sticker', 'art_circle', 'tin_circle'):
+            for mode in ('image', 'sticker', 'art_circle', 'tin_circle', 'card_outline', 'card_dots'):
                 if (hasattr(self.app, 'completed_checks') and
                         self.app.completed_checks.get(mode) == self.app.check_key(mode)):
                     self.remember_frame(mode)
@@ -743,6 +806,7 @@ class JigWindow(tk.Toplevel):
         self.refresh("Choose a framing check or preview this pocket.")
 
     def refresh(self, message=None):
+        self.apply_words()
         self.cancel_check()
         self.carton_travel = None
         self.overview = {i: value for i, value in self.overview.items()
@@ -760,7 +824,8 @@ class JigWindow(tk.Toplevel):
         state = "" if layout.slots[self.index].enabled else " (off)"
         slot = layout.slots[self.index]
         self.pocket_label.set(f"Pocket {self.index+1}{state} · X {x:g}, Y {y:g} mm from {datum} · picture {90*layout.rotation(self.index)}°"
-                              f" · print alignment {slot.image_dx:+g}, {slot.image_dy:+g} mm")
+                              f" · print alignment {slot.image_dx:+g}, {slot.image_dy:+g} mm"
+                              + (f" · card turned {slot.tilt:+g}°" if layout.card and slot.tilt else ""))
         if message:
             self.status.set(message)
         self.draw()
@@ -842,7 +907,7 @@ class JigWindow(tk.Toplevel):
                 fit = "Exceeds controller travel." if d-a>tx or e-b>ty else "Check available travel and cord slack from your physical zero."
                 self.carton_summary = (f"{count} assigned pocket(s) checked. Full travel from jig zero: X {a:.2f} to {d:.2f}, "
                                 f"Y {b:.2f} to {e:.2f} mm. {fit}" +
-                                (f" Lid diameter exceeds pocket spacing at {len(warnings)} pocket(s)." if warnings else ""))
+                                (f" {'Card size' if self.project.layout.card else 'Lid diameter'} exceeds pocket spacing at {len(warnings)} pocket(s)." if warnings else ""))
                 self.status.set(self.carton_summary)
             else:
                 self.display()
@@ -859,7 +924,7 @@ class JigWindow(tk.Toplevel):
             self.width.set(f'{job.geom.art_w:.2f}')
             x0,y0,x1,y1=report["travel"]
             near=self.project.neighbouring_pockets(self.index, job.piece["w"])
-            warning = (" This lid diameter overlaps pocket(s) "+", ".join(map(str,near))+" at the entered spacing." if near else "")
+            warning = ((" This card overlaps pocket(s) " if self.project.layout.card else " This lid diameter overlaps pocket(s) ")+", ".join(map(str,near))+" at the entered spacing." if near else "")
             self.status.set(f"{job.name} · {report['locations']:,} marked cells · {job.material.power/10:g}% · {job.material.feed:g} mm/min · "
                             f"{job.material.pitch:g} mm rows. Travel including jig zero: X {min(0,x0):.2f} to {max(0,x1):.2f}, "
                             f"Y {min(0,y0):.2f} to {max(0,y1):.2f} mm. Check cord reach on the bed.{warning}")
@@ -872,8 +937,9 @@ class JigWindow(tk.Toplevel):
         layout = self.project.layout
         centers = [layout.centre(i) for i in range(len(layout.slots))]
         r = (layout.outside_diameter or min(layout.pitch_x, layout.pitch_y)) / 2
-        x0,y0 = min(0,min(x for x,y in centers)-r), min(0,min(y for x,y in centers)-r)
-        x1,y1 = max(0,max(x for x,y in centers)+r), max(0,max(y for x,y in centers)+r)
+        rx, ry = (layout.card[0] / 2, layout.card[1] / 2) if layout.card else (r, r)
+        x0,y0 = min(0,min(x for x,y in centers)-rx), min(0,min(y for x,y in centers)-ry)
+        x1,y1 = max(0,max(x for x,y in centers)+rx), max(0,max(y for x,y in centers)+ry)
         selected=self.layers.curselection()
         job,report,provenance = self.checked[selected[0]] if self.checked and selected else (None,None,None)
         boxes = [job.geom.piece_rect,report["travel"]] if job else []
@@ -887,7 +953,10 @@ class JigWindow(tk.Toplevel):
         for i,(x,y) in enumerate(centers):
             tag=f"pocket{i}"
             color="#f8bb54" if i==self.index else "#8da1ad" if layout.slots[i].enabled else "#46515b"
-            c.create_oval(*xy(x-r,y+r),*xy(x+r,y-r),outline=color,fill="#293945",width=2,tags=tag)
+            if layout.card:
+                c.create_polygon(*(v for pt in layout.card_path(i) for v in xy(*pt)),outline=color,fill="#293945",width=2,tags=tag)
+            else:
+                c.create_oval(*xy(x-r,y+r),*xy(x+r,y-r),outline=color,fill="#293945",width=2,tags=tag)
             c.tag_bind(tag,"<Button-1>",lambda _,i=i:self.select(i))
         self.preview_images = []
         visible = dict(self.pending_preview)
@@ -915,6 +984,14 @@ class JigWindow(tk.Toplevel):
             if mode == "Travel":
                 a,b,d,e=report["travel"]
                 c.create_rectangle(*xy(min(0,a),max(0,e)),*xy(max(0,d),min(0,b)),outline="#6fe0fb",dash=(4,2))
+            elif mode == 'Card outline' and layout.card:
+                c.create_line(*(v for pt in layout.card_path(self.index) for v in xy(*pt)),fill="#6fe0fb",width=2)
+            elif mode == 'Card dots' and layout.card:
+                for x, y in layout.card_dots(self.index):
+                    c.create_oval(*xy(x-1.2,y+1.2),*xy(x+1.2,y-1.2),outline="#6fe0fb",width=2)
+            elif mode == 'Artwork box' and layout.card:
+                a,b,d,e = job.burn_bbox()
+                c.create_rectangle(*xy(a,e),*xy(d,b),outline="#6fe0fb",width=2)
             elif mode in ('Image circle', 'Tin circle'):
                 partner=next((peer for peer,_,_ in self.checked if peer is not job),None)
                 if mode == 'Tin circle':
@@ -928,8 +1005,13 @@ class JigWindow(tk.Toplevel):
                     self.status.set(message)
         for i, (x, y) in enumerate(centers):
             state = self._batch_states.get(i, '')
-            c.create_text(*xy(x, y-r), text=f'Tin {i+1}' + (f' · {state}' if state else ''),
-                          anchor='s', fill='#f8bb54' if i == self.index else '#ffffff', tags=f'pocket{i}')
+            spot, anchor = xy(x, y-ry), 's'
+            if layout.card and layout.slots[i].col in (0, layout.cols-1):  # beside the card, clear of its artwork
+                left = layout.slots[i].col == 0
+                sx, sy = xy(x + (-rx if left else rx), y)
+                spot, anchor = (sx - 8 if left else sx + 8, sy), 'e' if left else 'w'
+            c.create_text(*spot, text=f'{layout.noun} {i+1}' + (f' · {state}' if state else ''),
+                          anchor=anchor, fill='#f8bb54' if i == self.index else '#ffffff', tags=f'pocket{i}')
         zx,zy=xy(0,0)
         c.create_line(zx-6,zy,zx+6,zy,fill="#ff8648")
         c.create_line(zx,zy-6,zx,zy+6,fill="#ff8648")

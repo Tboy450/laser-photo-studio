@@ -232,50 +232,27 @@ class CarDialog(tk.Toplevel):
 class StartDialog(tk.Toplevel):
     def __init__(self, master, summary: str, pause_default: bool, multi: bool):
         super().__init__(master)
-        self.title("Ready to engrave?")
+        # Simple warning (2026-12-24): no checklist. Yes starts the job; only the pause option stays.
+        self.title("Laser will be active")
         self.transient(master)
         self.resizable(False, False)
         self.result = None
-        f = ttk.Frame(self, padding=16)
+        f = ttk.Frame(self, padding=20)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, text="Ready to engrave?", style="H1.TLabel").pack(anchor="w")
-        review = ttk.Frame(f)
-        review.pack(fill="x", pady=(6, 10))
-        details = paint(tk.Text(review, width=67, height=10, wrap="word", relief="solid", borderwidth=1),
-                        background="face", foreground="ink")
-        scroll = ttk.Scrollbar(review, orient="vertical", command=details.yview)
-        details.configure(yscrollcommand=scroll.set)
-        details.insert("1.0", summary)
-        details.configure(state="disabled")
-        details.pack(side="left", fill="x", expand=True)
-        scroll.pack(side="right", fill="y")
-        self.checks = []
-        for text in ("I have checked where this job will engrave on the piece.",
-                     "The laser is focused, and air assist and ventilation are on.",
-                     "I'll stay with the machine the whole time (fire risk) and wear laser glasses."):
-            v = tk.BooleanVar(value=False)
-            ttk.Checkbutton(f, text=text, variable=v, command=self._update).pack(anchor="w", pady=2)
-            self.checks.append(v)
+        ttk.Label(f, text="Warning: the laser will be active if you press Yes.", style="H1.TLabel").pack(anchor="w")
         self.pause = tk.BooleanVar(value=pause_default and multi)
-        cb = ttk.Checkbutton(f, text="Pause after each pass so I can take a photo (head parks at the start point)",
-                             variable=self.pause)
-        cb.pack(anchor="w", pady=(10, 2))
+        cb = ttk.Checkbutton(f, text="Stop after each pass (head parks at the start point)", variable=self.pause)
+        cb.pack(anchor="w", pady=(14, 2))
         if not multi:
             cb.state(["disabled"])
-        wrap_label(f, "The job runs in the background: you can close this app and it keeps going. "
-                      "After a USB dropout, Resume shows the last reported position and what still needs checking.", style="Small.TLabel",
-                   width=460).pack(anchor="w", pady=(6, 0))
         bar = ttk.Frame(f)
-        bar.pack(fill="x", pady=(14, 0))
-        ttk.Button(bar, text="Cancel", command=self.destroy).pack(side="right")
-        self.go = ttk.Button(bar, text="Start engraving", style="Big.TButton", command=self._ok)
-        self.go.pack(side="right", padx=8)
-        self._update()
+        bar.pack(fill="x", pady=(18, 0))
+        self.go = ttk.Button(bar, text="YES", style="Big.TButton", width=12, command=self._ok)
+        self.go.pack(side="left", expand=True, ipady=10)
+        ttk.Button(bar, text="NO", style="Big.TButton", width=12, command=self.destroy).pack(side="left", expand=True,
+                                                                                         ipady=10)
         self.grab_set()
         self.wait_window()
-
-    def _update(self):
-        self.go.state(["!disabled"] if all(v.get() for v in self.checks) else ["disabled"])
 
     def _ok(self):
         self.result = dict(pause_between=self.pause.get())
@@ -613,27 +590,15 @@ def _recovery_work_area(parent):
     return 0, 0, parent.winfo_screenwidth(), parent.winfo_screenheight() - 48
 
 
-class RecoveryDialog(tk.Toplevel):
-    """Resume after a USB dropout or stop - the brief's recovery, step by step, never homing."""
+class RecoverySteps:
+    """Resume after a USB dropout or stop - the brief's recovery, step by step, never homing.
+    The same steps fill their own window (RecoveryDialog) or the jig window's Resume tab."""
 
-    def __init__(self, app, folder, state: dict):
-        super().__init__(app.root)
+    def build(self, app, folder, state: dict):
         self.app, self.folder, self.state = app, folder, state
         self.res = state.get("resume") or {}
         self.kept = bool(self.res.get("kept_position"))
         self.point = tuple(self.res.get("expected_start", (0.0, 0.0)))
-        self.title("Resume the job")
-        # An ordinary top-level can maximize on Windows. Position it inside
-        # the owner's monitor work area, which excludes the taskbar.
-        left, top, right, bottom = _recovery_work_area(app.root)
-        frame_space = round(self.winfo_fpixels("42p"))
-        horizontal_space = round(self.winfo_fpixels("18p"))
-        width = max(1, min(640, right - left - horizontal_space))
-        height = max(1, min(640, bottom - top - frame_space))
-        x = left + (right - left - width) // 2
-        y = top + max(0, (bottom - top - height - frame_space) // 2)
-        self.geometry(f"{width}x{height}+{x}+{y}")
-        self.minsize(min(480, width), min(280, height))
         self.declared = False
         footer = ttk.Frame(self, padding=(14, 6, 14, 12))
         footer.pack(side="bottom", fill="x")
@@ -747,7 +712,6 @@ class RecoveryDialog(tk.Toplevel):
         self.go.pack(side="left")
         ttk.Button(bar, text="Close", command=self.close).pack(side="right")
         app.event_hooks.append(self.on_event)
-        self.protocol("WM_DELETE_WINDOW", self.close)
         self._refresh_status()
 
     def _refresh_status(self):
@@ -930,3 +894,22 @@ class RecoveryDialog(tk.Toplevel):
         spec.update(pause_between=self.pause.get(), park=[0.0, 0.0], completed=self.state.get("completed", []))
         self.close()
         self.app.launch(self.folder, spec)
+
+
+class RecoveryDialog(RecoverySteps, tk.Toplevel):
+    def __init__(self, app, folder, state: dict):
+        super().__init__(app.root)
+        self.title("Resume the job")
+        # An ordinary top-level can maximize on Windows. Position it inside
+        # the owner's monitor work area, which excludes the taskbar.
+        left, top, right, bottom = _recovery_work_area(app.root)
+        frame_space = round(self.winfo_fpixels("42p"))
+        horizontal_space = round(self.winfo_fpixels("18p"))
+        width = max(1, min(640, right - left - horizontal_space))
+        height = max(1, min(640, bottom - top - frame_space))
+        x = left + (right - left - width) // 2
+        y = top + max(0, (bottom - top - height - frame_space) // 2)
+        self.geometry(f"{width}x{height}+{x}+{y}")
+        self.minsize(min(480, width), min(280, height))
+        self.build(app, folder, state)
+        self.protocol("WM_DELETE_WINDOW", self.close)
