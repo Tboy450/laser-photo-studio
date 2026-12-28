@@ -12,7 +12,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from . import __version__, gcodeinfo, helptext, imaging, job_package, jobs, planner, presets, verify, windows_drop
+from . import __version__, gcodeinfo, helptext, imaging, job_package, jobs, planner, presets, remote, verify, windows_drop
 from .app_laser import LaserMixin
 from .app_place import PlaceMixin
 from .dialogs import FormDialog, LidLadderDialog, TestGridDialog
@@ -81,6 +81,7 @@ class App(PlaceMixin, LaserMixin):
         self.root.after(60, self._drain)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.start_laser_loops()
+        self.remote = remote.Remote(self)        # background control: a fixed list of buttons
         root.after_idle(windows_drop.accept_files, root, self.open_dropped_file)
         if args.demo:
             self.demo.set(True)
