@@ -723,9 +723,15 @@ class PictureJobUI(unittest.TestCase):
             self.pump()
             self.compile()
             paths = a.check_paths("image")
-            self.assertEqual(paths, a.job.trace_paths())
-            self.assertGreater(len(paths[0]), 5)
+            self.assertEqual(len(paths), 1)
+            self.assertEqual(paths[0][0], paths[0][-1])
             self.assertNotEqual(paths, a.check_paths("stock"))
+            if stock == "tin51face":
+                self.assertEqual(paths, a.check_paths("art_circle"))
+                self.assertIn("circle", a.image_guide()[1].lower())
+            else:
+                self.assertIn("Artwork rectangle", a.image_guide()[1])
+                self.assertGreater(len(paths[0]), 4)
 
         image = Image.new("L", (180, 60), 255)
         draw = ImageDraw.Draw(image)
@@ -737,13 +743,17 @@ class PictureJobUI(unittest.TestCase):
         self.compile()
         group, = a.check_paths("image")
         self.assertEqual(group[0], group[-1])
-        self.assertEqual(len(a.check_paths("sticker")), 5)
+        self.assertEqual(len(a.job.trace_paths()), 5)
+        self.assertEqual(len(a.check_paths("sticker")), 1)
         verts = np.asarray(group)
-        self.assertGreater(np.ptp(verts[:, 0]), 2 * np.ptp(verts[:, 1]))
+        self.assertAlmostEqual(np.ptp(verts[:, 0]), np.ptp(verts[:, 1]))
+        self.assertEqual(a.check_paths("image"), a.check_paths("art_circle"))
+        cx = (verts[:, 0].min() + verts[:, 0].max()) / 2
+        cy = (verts[:, 1].min() + verts[:, 1].max()) / 2
+        radius = np.ptp(verts[:, 0]) / 2
         for island in a.job.trace_paths():
-            for x,y in island:
-                for (ax,ay),(bx,by) in zip(group, group[1:]):
-                    self.assertGreaterEqual((bx-ax)*(y-ay)-(by-ay)*(x-ax), -1e-7)
+            for x, y in island:
+                self.assertLessEqual((x - cx) ** 2 + (y - cy) ** 2, (radius + 1e-6) ** 2)
 
     def test_image_perimeter_uses_padded_ring_or_explicit_border_without_changing_burn(self):
         a = self.a
@@ -782,6 +792,97 @@ class PictureJobUI(unittest.TestCase):
         self.assertTrue(a.open_saved_job(saved))
         self.assertEqual(a.image_border.get(), "1")
         self.assertEqual(a.check_buttons["burn"].cget("text"), "Full burn trace (2%)")
+
+    def test_round_stock_image_perimeter_matches_artwork_circle_and_keeps_burn(self):
+        a = self.a
+        path = self.path / "round-guide.png"
+        im = Image.new("L", (160, 160), 255)
+        draw = ImageDraw.Draw(im)
+        draw.ellipse((20, 24, 131, 135), outline=0, width=6)
+        draw.text((62, 70), "A B", fill=0)
+        im.save(path)
+        a.set_piece("tin51face")
+        a.open_picture(path)
+        a._customised(style="threshold", negative=False, pitch=.15)
+        self.pump()
+        self.compile()
+        commands = [list(p.commands) for p in a.job.passes]
+        cells = [p.cells.copy() for p in a.job.passes]
+        a.image_border.set("0.05")
+        self.assertEqual(a.check_paths("image"), a.check_paths("art_circle"))
+        self.assertEqual(a.image_guide(), a.artwork_circle_guide())
+        self.assertIn("0.05 mm border per side", a.image_guide()[1])
+        self.assertEqual(commands, [p.commands for p in a.job.passes])
+        self.assertTrue(all(np.array_equal(before, p.cells) for before, p in zip(cells, a.job.passes)))
+        key = a.check_key("image")
+        a.image_border.set("0.1")
+        self.assertNotEqual(a.check_key("image"), key)
+        self.assertEqual(a.check_paths("image"), a.check_paths("art_circle"))
+
+    def test_rectangular_stock_image_perimeter_keeps_artwork_rectangle(self):
+        a = self.a
+        path = self.path / "rect-guide.png"
+        im = Image.new("L", (120, 80), 255)
+        ImageDraw.Draw(im).rectangle((15, 12, 90, 60), fill=0)
+        im.save(path)
+        a.set_piece("square100")
+        a.open_picture(path)
+        a._customised(style="threshold", negative=False, pitch=.15)
+        self.pump()
+        self.compile()
+        commands = [list(p.commands) for p in a.job.passes]
+        paths, source = a.image_guide()
+        self.assertIn("Artwork rectangle", source)
+        self.assertEqual(len(paths), 1)
+        loop = np.asarray(paths[0])
+        self.assertTrue(np.array_equal(loop[0], loop[-1]))
+        bounds = a.job.burn_bbox()
+        self.assertAlmostEqual(loop[:, 0].min(), bounds[0], places=3)
+        self.assertAlmostEqual(loop[:, 1].min(), bounds[1], places=3)
+        self.assertAlmostEqual(loop[:, 0].max(), bounds[2], places=3)
+        self.assertAlmostEqual(loop[:, 1].max(), bounds[3], places=3)
+        self.assertEqual(a.check_paths("image"), paths)
+        self.assertNotEqual(a.check_paths("image"), a.check_paths("art_circle"))
+        self.assertEqual(commands, [p.commands for p in a.job.passes])
+
+    def test_paired_round_masks_share_identical_image_perimeter_circle(self):
+        a = self.a
+        mat = self.job.material.copy(pitch=0.15, style="floyd", negative=False, passes=1)
+        look = {key: getattr(mat, key) for key in picture_jobs.LOOK_KEYS}
+        look["sharpen"] = 0
+        piece = copy.deepcopy(presets.PIECES["tin51face"])
+
+        def save_pass(name, box, feed):
+            art = Image.new("L", (456, 456), 255)
+            art.paste(0, box)
+            place = dict(fit="whole", art_w=49.0, dx=0.0, dy=0.0)
+            plan = planner.compile_job(planner.build_job(
+                art, mat.copy(feed=feed), planner.Placement(piece, **place), look=look, name=name))
+            report = verify.verify_job(plan)
+            self.assertTrue(report["ok"])
+            return jobs.save_job(plan, report, picture=art, folder=self.path / name,
+                                 extra=dict(placement=place, look=look))
+
+        copper = save_pass("Copper pair", (75, 120, 190, 340), 50)
+        silver = save_pass("Silver pair", (230, 125, 330, 345), 2000)
+        self.assertTrue(a.open_saved_job(copper))
+        a.image_border.set("0.05")
+        first_commands = [list(p.commands) for p in a.job.passes]
+        with patch("lps.app_place.filedialog.askopenfilename", return_value=str(silver / "job.json")):
+            a.choose_pair()
+        self.assertIsNotNone(a._pair)
+        self.assertEqual(a.check_paths("image"), a.check_paths("art_circle"))
+        copper_path = a.check_paths("image")
+        copper_guide = a.image_guide()[1]
+        self.assertTrue(a.open_saved_job(silver))
+        a.image_border.set("0.05")
+        silver_commands = [list(p.commands) for p in a.job.passes]
+        with patch("lps.app_place.filedialog.askopenfilename", return_value=str(copper / "job.json")):
+            a.choose_pair()
+        self.assertEqual(a.check_paths("image"), copper_path)
+        self.assertEqual(a.image_guide()[1], copper_guide)
+        self.assertEqual(first_commands, [p.commands for p in picture_jobs.read(copper / "job.json")[2].passes])
+        self.assertEqual(silver_commands, [p.commands for p in a.job.passes])
 
     def test_glass_appearance_controls_leave_verified_commands_and_polarity_unchanged(self):
         a = self.a

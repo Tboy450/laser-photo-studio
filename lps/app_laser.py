@@ -48,7 +48,7 @@ CHECK_HELP = {
     "travel_lit": "1% beam around the full travel envelope, including run-ups. This is the travel rectangle, "
                   "not the image or round lid outline; it can extend past the piece and cross no-burn zones. "
                   "Approach and return to job zero are laser off.",
-    "image": "1% beam around the tight bounding rectangle of the powered artwork. Four straight edges, one closed lap. Approach and return are beam off.",
+    "image": "1% beam. On round stock this follows the Artwork circle at the placed size and centre. On rectangular stock it traces the tight bounding rectangle of the powered artwork. Approach and return are beam off.",
     "sticker": "1% beam following the printed artwork contour. Separate marks may share an enclosing outline. Approach and return are beam off.",
     "stock": "Laser off. Follows the outside edge of the piece entered in Size & placement.",
     "burn": "2% beam on the planned marking strokes, beam off for travel. Use a test piece if the surface may mark. "
@@ -1045,7 +1045,8 @@ class LaserMixin:
 
     def check_key(self, mode=None):
         key = self.gen, self.origin_count, id(self.gfile) if self.gfile else None
-        if mode == "art_circle" and (self.image_border.get().strip() or self._pair):
+        round_image = mode == "image" and self._round_stock_image_check()
+        if (mode == "art_circle" or round_image) and (self.image_border.get().strip() or self._pair):
             return (*key, self.image_border.get().strip(), self._pair[1] if self._pair else None)
         passes = self.check_passes() if mode == "sticker" else None
         return (*key, passes) if passes else key
@@ -1141,9 +1142,12 @@ class LaserMixin:
             return
         self.saved.pop(self.gen, None)
         self.completed_checks.pop("art_circle", None)
+        if self._round_stock_image_check():
+            self.completed_checks.pop("image", None)
         self.show_edge_feedback()
-        if self.check_mode == "art_circle":
-            self.perim_lbl.configure(text=self.artwork_circle_guide()[1])
+        if self.check_mode == "art_circle" or (self.check_mode == "image" and self._round_stock_image_check()):
+            guide = self.image_guide()[1] if self.check_mode == "image" else self.artwork_circle_guide()[1]
+            self.perim_lbl.configure(text=guide)
             self.preview.redraw()
         self.refresh_ready()
 
@@ -1157,8 +1161,9 @@ class LaserMixin:
         mode = mode or ("art_circle" if self.job.piece.get("shape") == "circle" else "image")
         key = (id(self.job), self.gen, mode, self.image_border.get().strip(), id(self._pair))
         if key != self._edge_feedback_key:
-            paths, guide = self.artwork_circle_guide() if mode == "art_circle" else self.image_guide()
-            detail, warning = outlines.image_edge_feedback(self.job, paths, circle_guide=mode == "art_circle")
+            circle_guide = mode == "art_circle" or (mode == "image" and self._round_stock_image_check())
+            paths, guide = self.artwork_circle_guide() if circle_guide else self.image_guide()
+            detail, warning = outlines.image_edge_feedback(self.job, paths, circle_guide=circle_guide)
             self._edge_feedback = (" ".join(filter(None, (guide, detail))), warning or not paths)
             self._edge_feedback_key = key
         return self._edge_feedback
@@ -1167,8 +1172,18 @@ class LaserMixin:
         text, warning = self.edge_feedback()
         self.edge_lbl.configure(text=text, foreground=COLORS["warn"] if warning else COLORS["ink"])
 
+    def _round_stock_image_check(self):
+        """Round lids use the registered Artwork circle; cards and rectangles keep their own guides."""
+        job = self.job
+        return (not self.gfile and job is not None and job.piece.get("shape") == "circle"
+                and not job.piece.get("outline"))
+
     def image_guide(self):
-        """Tight axis-aligned rectangle of the checked powered artwork."""
+        """Round stock uses the Artwork circle. Rectangular stock keeps the powered-artwork rectangle."""
+        if self._round_stock_image_check():
+            if not self.verified_layout():
+                return [], "Wait for Step 4 to verify the image."
+            return self.artwork_circle_guide()
         if self.gfile:
             if not self.gfile.get("linear_xy"):
                 return [], "No closed artwork perimeter could be verified from this file."
