@@ -115,8 +115,8 @@ Tick 'Move / resize no-burn zones on the preview'. Drag inside a window to move 
 # Choose the check that answers your question
 - Total travel perimeter (off): check head clearance around the full travel rectangle, including laser-off run-ups. It can cross a no-burn zone with the beam off.
 - Total travel perimeter (1%): lights the same travel rectangle with the positioning beam. The approach and return are beam off.
-- Image perimeter (1%): one closed rectangle around the actual powered artwork's left, right, top and bottom extents. The rectangle ignores unprinted padding; it may cross blank space.
-- Artwork circle (1%): a circular alignment guide based on the artwork, including a detected outer ring where present. On round stock, the optional border per side sets its diameter. The separate Tin circle follows the saved jig lid.
+- Image perimeter (1%): on round stock, the same registered Artwork circle at the placed size and centre, including the optional border per side. On rectangular stock, one closed rectangle around the actual powered artwork's left, right, top and bottom extents. The rectangle ignores unprinted padding; it may cross blank space.
+- Artwork circle (1%): a circular alignment guide based on the artwork, including a detected outer ring where present. On round stock, the optional border per side sets its diameter. Image perimeter uses this same circle on round stock. The separate Tin circle follows the saved jig lid.
 - Check and Laser report the guide dimensions, the blank space around the marks and any clipping by the stock or no-burn zones. Moving a guide does not change the engraving.
 - Sticker outline (1%): follow the printed artwork contour, including a shared enclosing outline for separate marks. Select a pass to check that pass alone.
 - Stock perimeter (off): follow the outside edge of the piece entered in Size & placement.
@@ -128,7 +128,7 @@ Each button shows its path before the confirmation. Stop check lets queued moves
 The dot is the real engraving laser at very low power, so still wear laser glasses.
 
 # Curved or small pieces
-Use Image perimeter for a rectangular alignment check, Artwork circle for round alignment, Sticker outline for the artwork contour, and Full burn trace to inspect the programmed strokes. No-burn zones remove marks from the job.
+Use Image perimeter for the stock-aware alignment check, Artwork circle when you want the circular guide by name, Sticker outline for the artwork contour, and Full burn trace to inspect the programmed strokes. No-burn zones remove marks from the job.
 For toy cars use 'Toy car (Hot Wheels)...' in step 3. It has typical 1:64 body types and your measured Mustang; measure your car, and it turns the windows into no-burn zones and puts the start point on the windshield's front edge (or the middle of the roof, or the nose).
 
 [image:assets/samples/hw-setup.jpg]"""
